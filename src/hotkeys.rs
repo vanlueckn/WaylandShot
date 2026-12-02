@@ -172,8 +172,14 @@ async fn portal_session(
 ) -> ashpd::Result<()> {
     use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
     // Non-sandboxed apps must tell the portal who they are.
-    if let Ok(id) = crate::config::APP_ID.parse() {
-        let _ = ashpd::register_host_app(id).await;
+    if let Ok(id) = crate::config::APP_ID.parse()
+        && let Err(e) = ashpd::register_host_app(id).await
+    {
+        // The portal only accepts ids with an installed .desktop file (see install.sh).
+        log::warn!(
+            "Could not register app id {} with the portal (is {0}.desktop installed?): {e}",
+            crate::config::APP_ID
+        );
     }
     let proxy = GlobalShortcuts::new().await?;
     let session = proxy.create_session(Default::default()).await?;

@@ -66,7 +66,9 @@ and can be run from the tray, the main window or a hotkey. Wayland does not let 
 so WaylandShot offers two ways to bind them:
 
 1. **GlobalShortcuts portal** (KDE, GNOME, Hyprland with `xdg-desktop-portal-hyprland`): turned
-   on by default. Change the keys in your desktop's shortcut settings.
+   on by default. Change the keys in your desktop's shortcut settings. The portal only accepts
+   installed apps: run `./install.sh` so that `dev.waylandshot.WaylandShot.desktop` is installed and
+   `waylandshot` is on your `PATH`. KDE asks you once to confirm the shortcuts.
 2. **Compositor bindings**: every action is a CLI command that is forwarded to the running
    instance. To get ready-made bindings:
 
