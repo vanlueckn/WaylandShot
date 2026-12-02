@@ -203,22 +203,40 @@ async fn start_recording(settings: TaskSettings, gif: bool, target: Mode) {
     }
 }
 
+thread_local! {
+    /// Stop flag of the running scrolling capture; running the action again finishes it.
+    static SCROLLING: std::cell::RefCell<Option<Rc<std::cell::Cell<bool>>>> =
+        const { std::cell::RefCell::new(None) };
+    /// The scrolling area is being selected; a repeated action is ignored meanwhile.
+    static SCROLLING_SELECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 async fn scrolling_capture(settings: TaskSettings) {
+    if let Some(stop) = SCROLLING.with(|s| s.borrow_mut().take()) {
+        stop.set(true);
+        return;
+    }
+    if SCROLLING_SELECT.replace(true) {
+        return;
+    }
     let windows = blocking(|| Compositor::detect().windows()).await;
     let mut opts = overlay::Options::from_settings(Mode::RegionLight, &settings.capture);
     opts.detect_windows = true;
     opts.hint = "Select the scrolling area".into();
-    let Selection::Region { rect, window } = select(None, windows, opts).await else {
+    let selection = select(None, windows, opts).await;
+    SCROLLING_SELECT.set(false);
+    let Selection::Region { rect, window } = selection else {
         return;
     };
     let max_frames = settings.capture.scrolling_max_frames.max(2);
     let interval = Duration::from_millis(settings.capture.scrolling_delay_ms.max(100));
     let auto = blocking(crate::scrolling::auto_scroll).await;
     let (stop, controls) = dialogs::scrolling_controls(&app(), auto);
+    SCROLLING.with(|s| *s.borrow_mut() = Some(stop.clone()));
     if !auto {
         notify::show(
             "Scrolling capture",
-            "Scroll the content slowly, then press Done.",
+            "Scroll the content slowly, then press Done (or run Scrolling capture again).",
             None,
             ClickAction::None,
         );
@@ -254,6 +272,7 @@ async fn scrolling_capture(settings: TaskSettings) {
             Err(e) => {
                 stop.set(true);
                 controls.close();
+                SCROLLING.with(|s| s.borrow_mut().take());
                 return report("Scrolling capture failed", e);
             }
         }
@@ -264,6 +283,7 @@ async fn scrolling_capture(settings: TaskSettings) {
     }
     stop.set(true);
     controls.close();
+    SCROLLING.with(|s| s.borrow_mut().take());
     log::info!("Scrolling capture: stitching {} frames", frames.len());
     if let Some(dir) = std::env::var_os("WAYLANDSHOT_DEBUG_SNAPSHOT_DIR") {
         for (i, f) in frames.iter().enumerate() {
