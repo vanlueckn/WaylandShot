@@ -75,8 +75,16 @@ impl Backend {
                 Target::All => portal(),
                 Target::ActiveWindow => {
                     let gnome = super::Compositor::detect() == super::Compositor::Gnome;
-                    if gnome && has_program("gnome-screenshot") {
-                        gnome_screenshot(target, cursor)
+                    if gnome {
+                        // GNOME ≥ 41 only allows its own UI to capture single windows; older
+                        // versions still accept gnome-screenshot. Otherwise the interactive
+                        // portal opens GNOME's screenshot UI, where the window can be picked.
+                        if has_program("gnome-screenshot")
+                            && let Ok(img) = gnome_screenshot(target, cursor)
+                        {
+                            return Ok(img);
+                        }
+                        portal_request(true)
                     } else if has_program("spectacle") {
                         spectacle(target, cursor)
                     } else if has_program("gnome-screenshot") {
@@ -212,9 +220,14 @@ fn gnome_screenshot(target: Target, cursor: bool) -> Result<RgbaImage> {
 /// Non-interactive screenshot through `org.freedesktop.portal.Screenshot`. KDE and GNOME
 /// grant this to applications after a one-time permission prompt.
 fn portal() -> Result<RgbaImage> {
+    portal_request(false)
+}
+
+/// Screenshot portal request; `interactive` shows the desktop's own screenshot UI.
+fn portal_request(interactive: bool) -> Result<RgbaImage> {
     let uri = async_io::block_on(async {
         let response = ashpd::desktop::screenshot::Screenshot::request()
-            .interactive(false)
+            .interactive(interactive)
             .modal(false)
             .send()
             .await?

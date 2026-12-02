@@ -243,7 +243,7 @@ pub fn capture_active_window(cursor: bool) -> Result<(Screenshot, Option<WindowI
         return Ok((Screenshot { image, area }, None));
     }
     let hint = match comp {
-        Compositor::Gnome => ": install gnome-screenshot, or use region capture",
+        Compositor::Gnome => ": use the window mode of GNOME's screenshot UI, or region capture",
         Compositor::Kde => ": install spectacle, or use region capture",
         _ => "",
     };
