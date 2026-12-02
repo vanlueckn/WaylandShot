@@ -211,6 +211,8 @@ pub enum Command {
     UploadText(String),
     Shorten(String),
     Import(Vec<PathBuf>),
+    /// Open a settings window: settings, task-settings, hotkey-settings, destinations, custom-uploaders.
+    OpenUi(String),
     Quit,
 }
 
@@ -241,6 +243,9 @@ pub fn parse_command(args: &[String], cwd: Option<PathBuf>) -> Result<Command, S
         "shorten" => Command::Shorten(rest.join(" ")),
         "import" => Command::Import(rest.iter().map(abs).collect()),
         "workflow" => Command::Workflow(rest.join(" ")),
+        "settings" | "task-settings" | "hotkey-settings" | "destinations" | "custom-uploaders" => {
+            Command::OpenUi(first.clone())
+        }
         other if other.ends_with(".sxcu") => {
             Command::Import(std::iter::once(first).chain(rest.iter()).map(abs).collect())
         }
@@ -311,6 +316,16 @@ fn handle_command(app: &App, cmd: Command) {
                 crate::ui::destinations::import_sxcu(app, &f);
             }
         }
+        Command::OpenUi(which) => {
+            app.show_main_window();
+            match which.as_str() {
+                "settings" => crate::ui::settings::open_app_settings(app),
+                "task-settings" => crate::ui::settings::open_task_settings(app, None),
+                "hotkey-settings" => crate::ui::hotkeys::open(app),
+                "destinations" => crate::ui::destinations::open(app),
+                _ => crate::ui::destinations::open_custom(app),
+            }
+        }
         Command::Quit => app.quit(),
     }
 }
@@ -365,6 +380,9 @@ pub fn run() -> glib::ExitCode {
         });
         APP.with(|a| *a.borrow_mut() = Some(state.clone()));
         install_tool_host();
+        if let Some(dir) = std::env::var_os("WAYLANDSHOT_DEBUG_SNAPSHOT_DIR") {
+            debug_snapshots(gtk_app, PathBuf::from(dir));
+        }
         crate::ui::install_css();
         if state.config.borrow().app.run_in_background {
             *state.hold.borrow_mut() = Some(gtk_app.hold());
@@ -452,4 +470,33 @@ mod tests {
             Ok(Command::Import(vec![PathBuf::from("/d/x.sxcu")]))
         );
     }
+}
+
+/// Debug aid: periodically render every application window offscreen to
+/// `<dir>/<n>-<title>.png`. Works for windows on hidden workspaces, so the UI can be
+/// inspected without showing anything on the user's screen.
+fn debug_snapshots(gtk_app: &adw::Application, dir: PathBuf) {
+    let _ = std::fs::create_dir_all(&dir);
+    let gtk_app = gtk_app.downgrade();
+    glib::timeout_add_local(std::time::Duration::from_millis(1500), move || {
+        let Some(gtk_app) = gtk_app.upgrade() else { return glib::ControlFlow::Break };
+        for (i, win) in gtk_app.windows().iter().enumerate() {
+            if !win.is_visible() {
+                continue;
+            }
+            let (w, h) = (win.width(), win.height());
+            if w <= 0 || h <= 0 {
+                continue;
+            }
+            let paintable = gtk::WidgetPaintable::new(Some(win));
+            let snapshot = gtk::Snapshot::new();
+            paintable.snapshot(&snapshot, w as f64, h as f64);
+            let (Some(node), Some(renderer)) = (snapshot.to_node(), win.renderer()) else { continue };
+            let tex = renderer.render_texture(node, None);
+            let title = win.title().map(|t| t.to_string()).unwrap_or_default();
+            let name = crate::namepattern::sanitize_file_name(&format!("{i}-{title}")).replace(' ', "_");
+            let _ = tex.save_to_png(dir.join(format!("{name}.png")));
+        }
+        glib::ControlFlow::Continue
+    });
 }

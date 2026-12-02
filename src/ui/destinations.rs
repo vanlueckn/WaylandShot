@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
-fn toast(win: &adw::PreferencesWindow, msg: &str) {
+fn toast(win: &adw::PreferencesDialog, msg: &str) {
     win.add_toast(
         adw::Toast::builder()
             .title(glib::markup_escape_text(msg).as_str())
@@ -22,7 +22,7 @@ fn toast(win: &adw::PreferencesWindow, msg: &str) {
 }
 
 /// Settings form for one service.
-fn service_group(win: &adw::PreferencesWindow, service: &dyn Service) -> adw::ExpanderRow {
+fn service_group(win: &adw::PreferencesDialog, service: &dyn Service) -> adw::ExpanderRow {
     let id = service.id().to_string();
     let exp = adw::ExpanderRow::builder().title(service.name()).build();
     let cfg_now = app().config.borrow().uploaders.service(&id);
@@ -266,11 +266,10 @@ fn test_service(
 }
 
 pub fn open(a: &App) {
-    let win = adw::PreferencesWindow::builder()
-        .application(&a.gtk)
+    let win = adw::PreferencesDialog::builder()
         .title("Destination settings")
-        .default_width(760)
-        .default_height(760)
+        .content_width(760)
+        .content_height(760)
         .search_enabled(true)
         .build();
     for cat in [
@@ -321,15 +320,14 @@ pub fn open(a: &App) {
     g.add(&b);
     page.add(&g);
     win.add(&page);
-    win.connect_close_request(|_| {
+    win.connect_closed(|_| {
         let a = app();
         if let Err(e) = a.config.borrow().save_uploaders() {
             crate::notify::error("Saving uploader settings failed", &e.to_string());
         }
         a.save_config();
-        glib::Propagation::Proceed
     });
-    win.present();
+    win.present(crate::ui::parent_window().as_ref());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -472,7 +470,7 @@ fn kv_editor(
 }
 
 fn editor_page(
-    win: &adw::PreferencesWindow,
+    win: &adw::PreferencesDialog,
     index: usize,
     reload: Rc<dyn Fn()>,
 ) -> adw::NavigationPage {
@@ -790,11 +788,10 @@ fn custom_test(item: &CustomUploaderItem, cat: Category) -> anyhow::Result<(Stri
 }
 
 pub fn open_custom(a: &App) {
-    let win = adw::PreferencesWindow::builder()
-        .application(&a.gtk)
+    let win = adw::PreferencesDialog::builder()
         .title("Custom uploader settings")
-        .default_width(760)
-        .default_height(780)
+        .content_width(760)
+        .content_height(780)
         .build();
     let page = adw::PreferencesPage::new();
     let actions = adw::PreferencesGroup::builder()
@@ -965,9 +962,8 @@ pub fn open_custom(a: &App) {
         let reload = reload.clone();
         a.on_config_changed(move || reload());
     }
-    win.connect_close_request(|_| {
+    win.connect_closed(|_| {
         app().save_config();
-        glib::Propagation::Proceed
     });
-    win.present();
+    win.present(crate::ui::parent_window().as_ref());
 }

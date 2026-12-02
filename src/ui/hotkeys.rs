@@ -56,14 +56,14 @@ fn trigger_from(key: gdk::Key, mods: gdk::ModifierType) -> Option<String> {
 }
 
 /// Small window that records the next key combination.
-fn record_trigger(parent: &adw::PreferencesWindow, done: impl Fn(String) + 'static) {
+fn record_trigger(parent: &adw::PreferencesDialog, done: impl Fn(String) + 'static) {
     let win = adw::Window::builder()
-        .transient_for(parent)
         .modal(true)
         .title("Press a key combination")
         .default_width(360)
         .default_height(160)
         .build();
+    win.set_transient_for(parent.root().and_downcast::<gtk::Window>().as_ref());
     let status = adw::StatusPage::builder()
         .icon_name("preferences-desktop-keyboard-shortcuts-symbolic")
         .title("Press keys…")
@@ -106,7 +106,7 @@ fn job_model() -> (gtk::StringList, Vec<Job>) {
 }
 
 fn workflow_row(
-    win: &adw::PreferencesWindow,
+    win: &adw::PreferencesDialog,
     i: usize,
     h: &HotkeySetting,
     rebuild: Rc<dyn Fn()>,
@@ -308,11 +308,10 @@ fn config_dialog(a: &App) {
 }
 
 pub fn open(a: &App) {
-    let win = adw::PreferencesWindow::builder()
-        .application(&a.gtk)
+    let win = adw::PreferencesDialog::builder()
         .title("Hotkey settings")
-        .default_width(720)
-        .default_height(680)
+        .content_width(720)
+        .content_height(680)
         .build();
     let page = adw::PreferencesPage::new();
     let info = adw::PreferencesGroup::builder()
@@ -390,13 +389,12 @@ pub fn open(a: &App) {
         });
     }
     rebuild();
-    win.connect_close_request(|_| {
+    win.connect_closed(|_| {
         let a = app();
         a.save_config();
         if a.config.borrow().app.register_portal_shortcuts {
             crate::hotkeys::register_portal(&a.config.borrow().hotkeys);
         }
-        glib::Propagation::Proceed
     });
-    win.present();
+    win.present(crate::ui::parent_window().as_ref());
 }

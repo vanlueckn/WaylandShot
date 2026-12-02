@@ -733,20 +733,19 @@ pub fn open_task_settings(a: &App, workflow: Option<usize>) {
         None => a.config.borrow().app.default_task.clone(),
     };
     let s = Rc::new(RefCell::new(initial));
-    let win = adw::PreferencesWindow::builder()
-        .application(&a.gtk)
+    let win = adw::PreferencesDialog::builder()
         .title(match workflow {
             Some(_) => "Workflow task settings",
             None => "Task settings",
         })
-        .default_width(760)
-        .default_height(720)
+        .content_width(760)
+        .content_height(720)
         .search_enabled(true)
         .build();
     for p in task_pages(&s) {
         win.add(&p);
     }
-    win.connect_close_request(move |_| {
+    win.connect_closed(move |_| {
         let a = app();
         let value = s.borrow().clone();
         match workflow {
@@ -758,9 +757,8 @@ pub fn open_task_settings(a: &App, workflow: Option<usize>) {
             None => a.config.borrow_mut().app.default_task = value,
         }
         a.save_config();
-        gtk::glib::Propagation::Proceed
     });
-    win.present();
+    win.present(crate::ui::parent_window().as_ref());
 }
 
 fn autostart_path() -> std::path::PathBuf {
@@ -791,11 +789,10 @@ fn set_autostart(on: bool) {
 pub fn open_app_settings(a: &App) {
     let s: Shared<crate::config::ApplicationConfig> =
         Rc::new(RefCell::new(a.config.borrow().app.clone()));
-    let win = adw::PreferencesWindow::builder()
-        .application(&a.gtk)
+    let win = adw::PreferencesDialog::builder()
         .title("Application settings")
-        .default_width(720)
-        .default_height(680)
+        .content_width(720)
+        .content_height(680)
         .build();
 
     let general = page("General", "applications-system-symbolic");
@@ -1003,7 +1000,7 @@ pub fn open_app_settings(a: &App) {
     for p in [general, paths, capture, upload, history] {
         win.add(&p);
     }
-    win.connect_close_request(move |_| {
+    win.connect_closed(move |_| {
         let a = app();
         {
             let mut cfg = a.config.borrow_mut();
@@ -1014,9 +1011,8 @@ pub fn open_app_settings(a: &App) {
             cfg.app = new;
         }
         a.save_config();
-        gtk::glib::Propagation::Proceed
     });
-    win.present();
+    win.present(crate::ui::parent_window().as_ref());
 }
 
 fn split_list(v: &str) -> Vec<String> {
