@@ -80,36 +80,34 @@ pub async fn read() -> ClipContent {
         return ClipContent::Empty;
     };
     let formats = c.formats();
-    if formats.contains_type(gdk::Texture::static_type())
-        || formats.mime_types().iter().any(|m| m.starts_with("image/"))
+    if (formats.contains_type(gdk::Texture::static_type())
+        || formats.mime_types().iter().any(|m| m.starts_with("image/")))
+        && let Ok(Some(tex)) = c.read_texture_future().await
     {
-        if let Ok(Some(tex)) = c.read_texture_future().await {
-            return ClipContent::Image(crate::imgutil::from_texture(&tex));
-        }
+        return ClipContent::Image(crate::imgutil::from_texture(&tex));
     }
-    if formats.contain_mime_type("text/uri-list") {
-        if let Ok((stream, _)) = c
+    if formats.contain_mime_type("text/uri-list")
+        && let Ok((stream, _)) = c
             .read_future(&["text/uri-list"], glib::Priority::DEFAULT)
             .await
-        {
-            let mut data = Vec::new();
-            loop {
-                match stream
-                    .read_bytes_future(65536, glib::Priority::DEFAULT)
-                    .await
-                {
-                    Ok(b) if !b.is_empty() => data.extend_from_slice(&b),
-                    _ => break,
-                }
+    {
+        let mut data = Vec::new();
+        loop {
+            match stream
+                .read_bytes_future(65536, glib::Priority::DEFAULT)
+                .await
+            {
+                Ok(b) if !b.is_empty() => data.extend_from_slice(&b),
+                _ => break,
             }
-            let files: Vec<_> = String::from_utf8_lossy(&data)
-                .lines()
-                .filter(|l| l.starts_with("file://"))
-                .filter_map(|l| url::Url::parse(l.trim()).ok()?.to_file_path().ok())
-                .collect();
-            if !files.is_empty() {
-                return ClipContent::Files(files);
-            }
+        }
+        let files: Vec<_> = String::from_utf8_lossy(&data)
+            .lines()
+            .filter(|l| l.starts_with("file://"))
+            .filter_map(|l| url::Url::parse(l.trim()).ok()?.to_file_path().ok())
+            .collect();
+        if !files.is_empty() {
+            return ClipContent::Files(files);
         }
     }
     match c.read_text_future().await {

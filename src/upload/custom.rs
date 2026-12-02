@@ -858,12 +858,12 @@ impl CustomUploaderItem {
         if !self.deletion_url.is_empty() {
             result.deletion_url = parser.parse(&self.deletion_url)?;
         }
-        if result.url.is_empty() && !self.error_message.is_empty() {
-            if let Ok(msg) = parser.parse(&self.error_message) {
-                if !msg.is_empty() {
-                    bail!("{msg}");
-                }
-            }
+        if result.url.is_empty()
+            && !self.error_message.is_empty()
+            && let Ok(msg) = parser.parse(&self.error_message)
+            && !msg.is_empty()
+        {
+            bail!("{msg}");
         }
         Ok((result, info))
     }

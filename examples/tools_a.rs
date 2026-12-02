@@ -21,7 +21,9 @@ fn main() -> glib::ExitCode {
                     cb(Some([30, 144, 255, 255]))
                 });
             }),
-            capture_region: Box::new(|cb| cb(tools::qr::encode_png("https://example.com/captured").ok())),
+            capture_region: Box::new(|cb| {
+                cb(tools::qr::encode_png("https://example.com/captured").ok())
+            }),
             upload_file: Box::new(|p| println!("upload_file {}", p.display())),
             upload_text: Box::new(|t| println!("upload_text {} bytes", t.len())),
             process_image: Box::new(|i| println!("process_image {}x{}", i.width(), i.height())),

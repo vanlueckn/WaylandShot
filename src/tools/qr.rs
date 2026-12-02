@@ -60,9 +60,10 @@ fn decode_pass(img: &RgbaImage, invert: bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for grid in prep.detect_grids() {
         if let Ok((_, content)) = grid.decode()
-            && !out.contains(&content) {
-                out.push(content);
-            }
+            && !out.contains(&content)
+        {
+            out.push(content);
+        }
     }
     out
 }
@@ -71,8 +72,14 @@ fn decode_pass(img: &RgbaImage, invert: bool) -> Vec<String> {
 pub fn rgba_to_texture(img: &RgbaImage) -> gdk::Texture {
     let (w, h) = img.dimensions();
     let bytes = glib::Bytes::from(img.as_raw().as_slice());
-    gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &bytes, w as usize * 4)
-        .upcast()
+    gdk::MemoryTexture::new(
+        w as i32,
+        h as i32,
+        gdk::MemoryFormat::R8g8b8a8,
+        &bytes,
+        w as usize * 4,
+    )
+    .upcast()
 }
 
 /// Convert a GDK texture (any format) to a straight-alpha RGBA image.
@@ -128,7 +135,8 @@ impl Ui {
             Ok(img) => {
                 let tex = rgba_to_texture(&img);
                 self.picture.set_paintable(Some(&tex));
-                self.status.set_text(&format!("{} characters", text.chars().count()));
+                self.status
+                    .set_text(&format!("{} characters", text.chars().count()));
                 *self.current.borrow_mut() = Some((img, tex));
             }
             Err(e) => {
@@ -144,16 +152,25 @@ impl Ui {
             self.toast("Nothing to save");
             return;
         };
-        let dialog = gtk::FileDialog::builder().title("Save QR code").initial_name("qrcode.png").build();
+        let dialog = gtk::FileDialog::builder()
+            .title("Save QR code")
+            .initial_name("qrcode.png")
+            .build();
         let w = Rc::downgrade(self);
-        dialog.save(self.win.upgrade().as_ref(), None::<&gio::Cancellable>, move |res| {
-            let Some(ui) = w.upgrade() else { return };
-            let Some(path) = res.ok().and_then(|f| f.path()) else { return };
-            match img.save(&path) {
-                Ok(()) => ui.toast(&format!("Saved {}", path.display())),
-                Err(e) => ui.toast(&format!("Save failed: {e}")),
-            }
-        });
+        dialog.save(
+            self.win.upgrade().as_ref(),
+            None::<&gio::Cancellable>,
+            move |res| {
+                let Some(ui) = w.upgrade() else { return };
+                let Some(path) = res.ok().and_then(|f| f.path()) else {
+                    return;
+                };
+                match img.save(&path) {
+                    Ok(()) => ui.toast(&format!("Saved {}", path.display())),
+                    Err(e) => ui.toast(&format!("Save failed: {e}")),
+                }
+            },
+        );
     }
 
     fn copy_image(&self) {
@@ -167,7 +184,8 @@ impl Ui {
         self.stack.set_visible_child_name("decode");
         self.results.remove_all();
         if results.is_empty() {
-            self.results.append(&adw::ActionRow::builder().title("No QR code found").build());
+            self.results
+                .append(&adw::ActionRow::builder().title("No QR code found").build());
             return;
         }
         for text in results {
@@ -222,7 +240,9 @@ impl Ui {
     }
 
     fn decode_screen(self: &Rc<Self>) {
-        let Some(win) = self.win.upgrade() else { return };
+        let Some(win) = self.win.upgrade() else {
+            return;
+        };
         if crate::tools::host::with(|_| ()).is_none() {
             self.toast("Screen capture is not available");
             return;
@@ -251,27 +271,38 @@ impl Ui {
         filter.add_mime_type("image/*");
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&filter);
-        let dialog = gtk::FileDialog::builder().title("Decode QR code from file").filters(&filters).build();
+        let dialog = gtk::FileDialog::builder()
+            .title("Decode QR code from file")
+            .filters(&filters)
+            .build();
         let w = Rc::downgrade(self);
-        dialog.open(self.win.upgrade().as_ref(), None::<&gio::Cancellable>, move |res| {
-            let Some(ui) = w.upgrade() else { return };
-            let Some(path) = res.ok().and_then(|f| f.path()) else { return };
-            match image::open(&path) {
-                Ok(img) => ui.decode_image(img.to_rgba8()),
-                Err(e) => ui.toast(&format!("Cannot open image: {e}")),
-            }
-        });
+        dialog.open(
+            self.win.upgrade().as_ref(),
+            None::<&gio::Cancellable>,
+            move |res| {
+                let Some(ui) = w.upgrade() else { return };
+                let Some(path) = res.ok().and_then(|f| f.path()) else {
+                    return;
+                };
+                match image::open(&path) {
+                    Ok(img) => ui.decode_image(img.to_rgba8()),
+                    Err(e) => ui.toast(&format!("Cannot open image: {e}")),
+                }
+            },
+        );
     }
 
     fn decode_clipboard(self: &Rc<Self>) {
         let w = Rc::downgrade(self);
-        self.toasts.clipboard().read_texture_async(None::<&gio::Cancellable>, move |res| {
-            let Some(ui) = w.upgrade() else { return };
-            match res {
-                Ok(Some(tex)) => ui.decode_image(texture_to_rgba(&tex)),
-                _ => ui.toast("The clipboard does not contain an image"),
-            }
-        });
+        self.toasts
+            .clipboard()
+            .read_texture_async(None::<&gio::Cancellable>, move |res| {
+                let Some(ui) = w.upgrade() else { return };
+                match res {
+                    Ok(Some(tex)) => ui.decode_image(texture_to_rgba(&tex)),
+                    _ => ui.toast("The clipboard does not contain an image"),
+                }
+            });
     }
 }
 
@@ -282,7 +313,10 @@ fn keep_alive<T: 'static>(win: &impl IsA<gtk::Widget>, value: T) {
 }
 
 fn icon_button(icon: &str, label: &str) -> gtk::Button {
-    let content = adw::ButtonContent::builder().icon_name(icon).label(label).build();
+    let content = adw::ButtonContent::builder()
+        .icon_name(icon)
+        .label(label)
+        .build();
     gtk::Button::builder().child(&content).build()
 }
 
@@ -318,7 +352,10 @@ pub fn open_qr_window(app: &adw::Application, text: Option<String>) {
         .left_margin(6)
         .right_margin(6)
         .build();
-    let tv_scroll = gtk::ScrolledWindow::builder().child(&tv).min_content_height(90).build();
+    let tv_scroll = gtk::ScrolledWindow::builder()
+        .child(&tv)
+        .min_content_height(90)
+        .build();
     let tv_frame = gtk::Frame::new(None);
     tv_frame.set_child(Some(&tv_scroll));
     let picture = gtk::Picture::builder()

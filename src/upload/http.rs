@@ -29,14 +29,6 @@ pub fn client() -> Client {
     builder().build().expect("http client")
 }
 
-/// Client that does not follow redirects (needed by some shorteners and custom uploaders).
-pub fn client_no_redirect() -> Client {
-    builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("http client")
-}
-
 fn builder() -> reqwest::blocking::ClientBuilder {
     let opts = OPTIONS.read().unwrap().clone().unwrap_or_default();
     let timeout = if opts.timeout_secs == 0 {

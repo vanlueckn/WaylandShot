@@ -79,22 +79,29 @@ impl Ui {
 
     fn toggle_help(&self) {
         self.help.set(!self.help.get());
-        self.area.set_cursor_from_name(if self.help.get() { None } else { Some("none") });
+        self.area
+            .set_cursor_from_name(if self.help.get() { None } else { Some("none") });
         self.area.queue_draw();
     }
 
     fn choose_custom(self: &Rc<Self>) {
         let [r, g, b] = self.custom.get();
         let initial = gdk::RGBA::new(r as f32, g as f32, b as f32, 1.0);
-        let dialog = gtk::ColorDialog::builder().title("Custom color").with_alpha(false).build();
+        let dialog = gtk::ColorDialog::builder()
+            .title("Custom color")
+            .with_alpha(false)
+            .build();
         let w = Rc::downgrade(self);
         dialog.choose_rgba(
             self.win.upgrade().as_ref(),
             Some(&initial),
             None::<&gio::Cancellable>,
             move |res| {
-                let (Some(ui), Ok(c)) = (w.upgrade(), res) else { return };
-                ui.custom.set([c.red() as f64, c.green() as f64, c.blue() as f64]);
+                let (Some(ui), Ok(c)) = (w.upgrade(), res) else {
+                    return;
+                };
+                ui.custom
+                    .set([c.red() as f64, c.green() as f64, c.blue() as f64]);
                 if let Some(i) = PATTERNS.iter().position(|p| *p == Pattern::Custom) {
                     ui.index.set(i);
                 }
@@ -185,7 +192,13 @@ impl Ui {
                 cr.move_to(w, 0.0);
                 cr.line_to(0.0, h);
                 let _ = cr.stroke();
-                cr.arc(w / 2.0, h / 2.0, h.min(w) / 2.0 - 2.0, 0.0, std::f64::consts::TAU);
+                cr.arc(
+                    w / 2.0,
+                    h / 2.0,
+                    h.min(w) / 2.0 - 2.0,
+                    0.0,
+                    std::f64::consts::TAU,
+                );
                 let _ = cr.stroke();
             }
             Pattern::Checkerboard => {
@@ -227,8 +240,10 @@ fn draw_text_box(cr: &cairo::Context, w: f64, h: f64, lines: &[String]) {
     cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
     cr.set_font_size(18.0);
     let line_h = 26.0;
-    let widths: Vec<f64> =
-        lines.iter().map(|l| cr.text_extents(l).map(|e| e.x_advance()).unwrap_or(0.0)).collect();
+    let widths: Vec<f64> = lines
+        .iter()
+        .map(|l| cr.text_extents(l).map(|e| e.x_advance()).unwrap_or(0.0))
+        .collect();
     let box_w = widths.iter().cloned().fold(0.0, f64::max) + 40.0;
     let box_h = line_h * lines.len() as f64 + 24.0;
     let (x, y) = ((w - box_w) / 2.0, (h - box_h) / 2.0);
@@ -244,7 +259,11 @@ fn draw_text_box(cr: &cairo::Context, w: f64, h: f64, lines: &[String]) {
 
 /// Open the fullscreen monitor test.
 pub fn open_monitor_test(app: &adw::Application) {
-    let area = gtk::DrawingArea::builder().hexpand(true).vexpand(true).focusable(true).build();
+    let area = gtk::DrawingArea::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .focusable(true)
+        .build();
     let win = adw::ApplicationWindow::builder()
         .application(app)
         .title("Monitor Test")
@@ -275,7 +294,9 @@ pub fn open_monitor_test(app: &adw::Application) {
         let until = osd_until.clone();
         move |delta: isize| {
             if let Some(ui) = w.upgrade() {
-                until.set(Some(std::time::Instant::now() + std::time::Duration::from_millis(1500)));
+                until.set(Some(
+                    std::time::Instant::now() + std::time::Duration::from_millis(1500),
+                ));
                 ui.step(delta);
             }
         }
@@ -285,7 +306,9 @@ pub fn open_monitor_test(app: &adw::Application) {
     let w = weak.clone();
     let s = step.clone();
     keys.connect_key_pressed(move |_, key, _, _| {
-        let Some(ui) = w.upgrade() else { return glib::Propagation::Proceed };
+        let Some(ui) = w.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
         match key {
             gdk::Key::Escape | gdk::Key::q | gdk::Key::Q => {
                 if let Some(win) = ui.win.upgrade() {
@@ -298,9 +321,11 @@ pub fn open_monitor_test(app: &adw::Application) {
             | gdk::Key::Return
             | gdk::Key::Page_Down
             | gdk::Key::n => s(1),
-            gdk::Key::Left | gdk::Key::Up | gdk::Key::BackSpace | gdk::Key::Page_Up | gdk::Key::p => {
-                s(-1)
-            }
+            gdk::Key::Left
+            | gdk::Key::Up
+            | gdk::Key::BackSpace
+            | gdk::Key::Page_Up
+            | gdk::Key::p => s(-1),
             gdk::Key::Home => {
                 ui.index.set(0);
                 s(0);
@@ -357,7 +382,7 @@ mod tests {
 
     #[test]
     fn patterns_have_names_and_custom() {
-        assert!(PATTERNS.iter().any(|p| *p == Pattern::Custom));
+        assert!(PATTERNS.contains(&Pattern::Custom));
         assert!(PATTERNS.iter().all(|p| !p.name().is_empty()));
     }
 }

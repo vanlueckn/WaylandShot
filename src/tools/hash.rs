@@ -120,7 +120,9 @@ pub fn hash_file_with_progress(
         if cancel.load(Ordering::Relaxed) {
             bail!("Cancelled");
         }
-        let n = file.read(&mut buf).with_context(|| format!("Cannot read {}", path.display()))?;
+        let n = file
+            .read(&mut buf)
+            .with_context(|| format!("Cannot read {}", path.display()))?;
         if n == 0 {
             break;
         }
@@ -134,7 +136,11 @@ pub fn hash_file_with_progress(
 /// Normalize a pasted hash for comparison: first whitespace-separated token (so `sha256sum`
 /// output works), lowercase, optional `0x` prefix removed.
 pub fn normalize_hash(s: &str) -> String {
-    let t = s.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let t = s
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     t.strip_prefix("0x").map(str::to_string).unwrap_or(t)
 }
 
@@ -173,10 +179,19 @@ impl Ui {
     }
 
     fn set_file(self: &Rc<Self>, idx: usize, path: PathBuf) {
-        let row = if idx == 0 { &self.file_row } else { &self.second_row };
+        let row = if idx == 0 {
+            &self.file_row
+        } else {
+            &self.second_row
+        };
         row.set_subtitle(&glib::markup_escape_text(&path.display().to_string()));
         self.files.borrow_mut()[idx] = Some(path);
-        if idx == 0 { &self.result } else { &self.result2 }.set_text("");
+        if idx == 0 {
+            &self.result
+        } else {
+            &self.result2
+        }
+        .set_text("");
         self.compare();
         self.start();
     }
@@ -184,15 +199,22 @@ impl Ui {
     fn choose(self: &Rc<Self>, idx: usize) {
         let dialog = gtk::FileDialog::builder().title("Choose file").build();
         let w = Rc::downgrade(self);
-        dialog.open(self.win.upgrade().as_ref(), None::<&gio::Cancellable>, move |res| {
-            if let (Some(ui), Some(path)) = (w.upgrade(), res.ok().and_then(|f| f.path())) {
-                ui.set_file(idx, path);
-            }
-        });
+        dialog.open(
+            self.win.upgrade().as_ref(),
+            None::<&gio::Cancellable>,
+            move |res| {
+                if let (Some(ui), Some(path)) = (w.upgrade(), res.ok().and_then(|f| f.path())) {
+                    ui.set_file(idx, path);
+                }
+            },
+        );
     }
 
     fn selected_algo(&self) -> HashAlgo {
-        HashAlgo::ALL.get(self.algo.selected() as usize).copied().unwrap_or_default()
+        HashAlgo::ALL
+            .get(self.algo.selected() as usize)
+            .copied()
+            .unwrap_or_default()
     }
 
     fn start(self: &Rc<Self>) {
@@ -230,7 +252,11 @@ impl Ui {
             for (k, (idx, path)) in jobs.into_iter().enumerate() {
                 let mut last = -1.0;
                 let r = hash_file_with_progress(&path, algo, &thread_cancel, |done, total| {
-                    let frac = if total == 0 { 1.0 } else { done as f64 / total as f64 };
+                    let frac = if total == 0 {
+                        1.0
+                    } else {
+                        done as f64 / total as f64
+                    };
                     let overall = (k as f64 + frac) / n;
                     if overall - last >= 0.005 {
                         last = overall;
@@ -247,7 +273,12 @@ impl Ui {
             while let Ok(msg) = rx.recv().await {
                 let Some(ui) = w.upgrade() else { return };
                 // A newer run replaced this one: drop stale messages.
-                if !ui.cancel.borrow().as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+                if !ui
+                    .cancel
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|c| Arc::ptr_eq(c, &cancel))
+                {
                     return;
                 }
                 match msg {
@@ -302,8 +333,16 @@ impl Ui {
         let expected = normalize_hash(&self.expected.text());
         if !expected.is_empty() {
             let ok = expected == h1;
-            self.expected.add_css_class(if ok { "success" } else { "error" });
-            verdicts.push((ok, if ok { "Hash matches" } else { "Hash does NOT match" }));
+            self.expected
+                .add_css_class(if ok { "success" } else { "error" });
+            verdicts.push((
+                ok,
+                if ok {
+                    "Hash matches"
+                } else {
+                    "Hash does NOT match"
+                },
+            ));
         }
         let h2 = self.result2.text().to_string();
         if self.second_switch.is_active() && !h2.is_empty() {
@@ -311,7 +350,14 @@ impl Ui {
             let class = if ok { "success" } else { "error" };
             self.result.add_css_class(class);
             self.result2.add_css_class(class);
-            verdicts.push((ok, if ok { "Files are identical" } else { "Files differ" }));
+            verdicts.push((
+                ok,
+                if ok {
+                    "Files are identical"
+                } else {
+                    "Files differ"
+                },
+            ));
         }
         if verdicts.is_empty() {
             self.status.set_text("");
@@ -320,7 +366,8 @@ impl Ui {
         let all_ok = verdicts.iter().all(|v| v.0);
         let text: Vec<&str> = verdicts.iter().map(|v| v.1).collect();
         self.status.set_text(&text.join(" · "));
-        self.status.add_css_class(if all_ok { "success" } else { "error" });
+        self.status
+            .add_css_class(if all_ok { "success" } else { "error" });
     }
 }
 
@@ -348,10 +395,11 @@ fn copy_button(toasts: &adw::ToastOverlay, entry: &gtk::Entry) -> gtk::Button {
     let (t, e) = (toasts.downgrade(), entry.downgrade());
     btn.connect_clicked(move |_| {
         if let (Some(t), Some(e)) = (t.upgrade(), e.upgrade())
-            && !e.text().is_empty() {
-                t.clipboard().set_text(&e.text());
-                t.add_toast(adw::Toast::new("Copied"));
-            }
+            && !e.text().is_empty()
+        {
+            t.clipboard().set_text(&e.text());
+            t.add_toast(adw::Toast::new("Copied"));
+        }
     });
     btn
 }
@@ -376,22 +424,35 @@ pub fn open_hash_checker(app: &adw::Application, file: Option<PathBuf>) {
         .subtitle("Choose a file or drop it here")
         .subtitle_selectable(true)
         .build();
-    let choose1 = gtk::Button::builder().label("Choose…").valign(gtk::Align::Center).build();
+    let choose1 = gtk::Button::builder()
+        .label("Choose…")
+        .valign(gtk::Align::Center)
+        .build();
     file_row.add_suffix(&choose1);
-    let second_switch = adw::SwitchRow::builder().title("Compare with a second file").build();
+    let second_switch = adw::SwitchRow::builder()
+        .title("Compare with a second file")
+        .build();
     let second_row = adw::ActionRow::builder()
         .title("Second file")
         .subtitle("Choose a file")
         .subtitle_selectable(true)
         .visible(false)
         .build();
-    let choose2 = gtk::Button::builder().label("Choose…").valign(gtk::Align::Center).build();
+    let choose2 = gtk::Button::builder()
+        .label("Choose…")
+        .valign(gtk::Align::Center)
+        .build();
     second_row.add_suffix(&choose2);
     let labels: Vec<&str> = HashAlgo::ALL.iter().map(|a| a.label()).collect();
     let algo = adw::ComboRow::builder()
         .title("Algorithm")
         .model(&gtk::StringList::new(&labels))
-        .selected(HashAlgo::ALL.iter().position(|a| *a == HashAlgo::Sha256).unwrap_or(0) as u32)
+        .selected(
+            HashAlgo::ALL
+                .iter()
+                .position(|a| *a == HashAlgo::Sha256)
+                .unwrap_or(0) as u32,
+        )
         .build();
     let input = adw::PreferencesGroup::new();
     input.add(&file_row);
@@ -399,8 +460,14 @@ pub fn open_hash_checker(app: &adw::Application, file: Option<PathBuf>) {
     input.add(&second_row);
     input.add(&algo);
 
-    let compute = gtk::Button::builder().label("Compute").css_classes(["suggested-action"]).build();
-    let cancel_btn = gtk::Button::builder().label("Cancel").visible(false).build();
+    let compute = gtk::Button::builder()
+        .label("Compute")
+        .css_classes(["suggested-action"])
+        .build();
+    let cancel_btn = gtk::Button::builder()
+        .label("Cancel")
+        .visible(false)
+        .build();
     let progress = gtk::ProgressBar::builder()
         .visible(false)
         .hexpand(true)
@@ -418,9 +485,15 @@ pub fn open_hash_checker(app: &adw::Application, file: Option<PathBuf>) {
         .placeholder_text("Paste the expected hash to verify")
         .css_classes(["monospace"])
         .build();
-    let status = gtk::Label::builder().xalign(0.0).css_classes(["heading"]).build();
+    let status = gtk::Label::builder()
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .build();
 
-    let grid = gtk::Grid::builder().row_spacing(6).column_spacing(6).build();
+    let grid = gtk::Grid::builder()
+        .row_spacing(6)
+        .column_spacing(6)
+        .build();
     let lbl = |s: &str| gtk::Label::builder().label(s).xalign(0.0).build();
     grid.attach(&lbl("Hash"), 0, 0, 1, 1);
     grid.attach(&result, 1, 0, 1, 1);
@@ -435,9 +508,18 @@ pub fn open_hash_checker(app: &adw::Application, file: Option<PathBuf>) {
     grid.attach(&lbl("Expected"), 0, 2, 1, 1);
     grid.attach(&expected, 1, 2, 2, 1);
     lbl2.set_visible(false);
-    second_switch.bind_property("active", &lbl2, "visible").sync_create().build();
-    second_switch.bind_property("active", &result2_row, "visible").sync_create().build();
-    second_switch.bind_property("active", &second_row, "visible").sync_create().build();
+    second_switch
+        .bind_property("active", &lbl2, "visible")
+        .sync_create()
+        .build();
+    second_switch
+        .bind_property("active", &result2_row, "visible")
+        .sync_create()
+        .build();
+    second_switch
+        .bind_property("active", &second_row, "visible")
+        .sync_create()
+        .build();
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
     content.set_margin_top(12);
@@ -448,7 +530,10 @@ pub fn open_hash_checker(app: &adw::Application, file: Option<PathBuf>) {
     content.append(&run);
     content.append(&grid);
     content.append(&status);
-    let clamp = adw::Clamp::builder().maximum_size(720).child(&content).build();
+    let clamp = adw::Clamp::builder()
+        .maximum_size(720)
+        .child(&content)
+        .build();
     toasts.set_child(Some(&gtk::ScrolledWindow::builder().child(&clamp).build()));
 
     let ui = Rc::new(Ui {
@@ -519,14 +604,17 @@ pub fn open_hash_checker(app: &adw::Application, file: Option<PathBuf>) {
     let w = weak.clone();
     drop.connect_drop(move |_, value, _, _| {
         let Some(ui) = w.upgrade() else { return false };
-        let Ok(list) = value.get::<gdk::FileList>() else { return false };
+        let Ok(list) = value.get::<gdk::FileList>() else {
+            return false;
+        };
         let paths: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
         match paths.as_slice() {
             [] => return false,
             [one] => ui.set_file(0, one.clone()),
             [a, b, ..] => {
                 ui.files.borrow_mut()[1] = Some(b.clone());
-                ui.second_row.set_subtitle(&glib::markup_escape_text(&b.display().to_string()));
+                ui.second_row
+                    .set_subtitle(&glib::markup_escape_text(&b.display().to_string()));
                 ui.second_switch.set_active(true);
                 ui.set_file(0, a.clone());
             }
@@ -550,8 +638,14 @@ mod tests {
     fn known_vectors() {
         let d = b"abc";
         assert_eq!(hash_bytes(d, HashAlgo::Crc32), "352441c2");
-        assert_eq!(hash_bytes(d, HashAlgo::Md5), "900150983cd24fb0d6963f7d28e17f72");
-        assert_eq!(hash_bytes(d, HashAlgo::Sha1), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(
+            hash_bytes(d, HashAlgo::Md5),
+            "900150983cd24fb0d6963f7d28e17f72"
+        );
+        assert_eq!(
+            hash_bytes(d, HashAlgo::Sha1),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
         assert_eq!(
             hash_bytes(d, HashAlgo::Sha256),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -576,14 +670,22 @@ mod tests {
         let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(&path, &data).unwrap();
         for algo in HashAlgo::ALL {
-            assert_eq!(hash_file(&path, algo).unwrap(), hash_bytes(&data, algo), "{algo:?}");
+            assert_eq!(
+                hash_file(&path, algo).unwrap(),
+                hash_bytes(&data, algo),
+                "{algo:?}"
+            );
         }
         let mut last = (0, 0);
-        hash_file_with_progress(&path, HashAlgo::Md5, &AtomicBool::new(false), |d, t| last = (d, t))
-            .unwrap();
+        hash_file_with_progress(&path, HashAlgo::Md5, &AtomicBool::new(false), |d, t| {
+            last = (d, t)
+        })
+        .unwrap();
         assert_eq!(last, (data.len() as u64, data.len() as u64));
-        assert!(hash_file_with_progress(&path, HashAlgo::Md5, &AtomicBool::new(true), |_, _| {})
-            .is_err());
+        assert!(
+            hash_file_with_progress(&path, HashAlgo::Md5, &AtomicBool::new(true), |_, _| {})
+                .is_err()
+        );
         assert!(hash_file(&dir.join("missing"), HashAlgo::Md5).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -106,7 +106,11 @@ fn deg(h: f64) -> i32 {
 fn fmt_alpha(a: u8) -> String {
     let s = format!("{:.3}", a as f64 / 255.0);
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s.is_empty() { "0".into() } else { s.to_string() }
+    if s.is_empty() {
+        "0".into()
+    } else {
+        s.to_string()
+    }
 }
 
 /// Parse text in the given format. Formats without alpha return alpha 255.
@@ -174,7 +178,11 @@ pub fn parse_hex(text: &str) -> Option<[u8; 4]> {
 }
 
 fn unit(c: [u8; 3]) -> (f64, f64, f64) {
-    (c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0)
+    (
+        c[0] as f64 / 255.0,
+        c[1] as f64 / 255.0,
+        c[2] as f64 / 255.0,
+    )
 }
 
 fn hue_of(r: f64, g: f64, b: f64, max: f64, d: f64) -> f64 {
@@ -206,7 +214,11 @@ pub fn rgb_to_hsl(c: [u8; 3]) -> (f64, f64, f64) {
     let min = r.min(g).min(b);
     let d = max - min;
     let l = (max + min) / 2.0;
-    let s = if d == 0.0 { 0.0 } else { d / (1.0 - (2.0 * l - 1.0).abs()) };
+    let s = if d == 0.0 {
+        0.0
+    } else {
+        d / (1.0 - (2.0 * l - 1.0).abs())
+    };
     (hue_of(r, g, b, max, d), s, l)
 }
 
@@ -242,7 +254,12 @@ pub fn rgb_to_cmyk(c: [u8; 3]) -> (f64, f64, f64, f64) {
     if k >= 1.0 {
         return (0.0, 0.0, 0.0, 1.0);
     }
-    ((1.0 - r - k) / (1.0 - k), (1.0 - g - k) / (1.0 - k), (1.0 - b - k) / (1.0 - k), k)
+    (
+        (1.0 - r - k) / (1.0 - k),
+        (1.0 - g - k) / (1.0 - k),
+        (1.0 - b - k) / (1.0 - k),
+        k,
+    )
 }
 
 pub fn cmyk_to_rgb(c: f64, m: f64, y: f64, k: f64) -> [u8; 3] {
@@ -262,8 +279,12 @@ fn recent_path() -> Option<PathBuf> {
 
 /// Recently used colours, most recent first.
 pub fn load_recent() -> Vec<[u8; 4]> {
-    let Some(path) = recent_path() else { return Vec::new() };
-    let Ok(data) = std::fs::read_to_string(path) else { return Vec::new() };
+    let Some(path) = recent_path() else {
+        return Vec::new();
+    };
+    let Ok(data) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
     let list: Vec<String> = serde_json::from_str(&data).unwrap_or_default();
     list.iter().filter_map(|s| parse_hex(s)).collect()
 }
@@ -273,8 +294,10 @@ fn save_recent(list: &[[u8; 4]]) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let strings: Vec<String> =
-        list.iter().map(|c| format_color(*c, ColorFormat::HexAlpha)).collect();
+    let strings: Vec<String> = list
+        .iter()
+        .map(|c| format_color(*c, ColorFormat::HexAlpha))
+        .collect();
     if let Ok(json) = serde_json::to_string_pretty(&strings) {
         let _ = std::fs::write(path, json);
     }
@@ -413,7 +436,10 @@ impl Ui {
         self.recent.remove_all();
         for c in &list {
             let c = *c;
-            let area = gtk::DrawingArea::builder().content_width(24).content_height(24).build();
+            let area = gtk::DrawingArea::builder()
+                .content_width(24)
+                .content_height(24)
+                .build();
             area.set_draw_func(move |_, cr, w, h| draw_swatch(cr, w as f64, h as f64, c));
             let btn = gtk::Button::builder()
                 .child(&area)
@@ -432,7 +458,9 @@ impl Ui {
     }
 
     fn pick_from_screen(self: &Rc<Self>) {
-        let Some(win) = self.win.upgrade() else { return };
+        let Some(win) = self.win.upgrade() else {
+            return;
+        };
         let available = crate::tools::host::with(|_| ()).is_some();
         if !available {
             self.toast("Picking from screen is not available");
@@ -511,7 +539,10 @@ pub fn open_color_picker(app: &adw::Application, initial: Option<[u8; 4]>) {
     alpha.set_value_pos(gtk::PositionType::Right);
     alpha.set_digits(0);
     alpha.set_hexpand(true);
-    let preview = gtk::DrawingArea::builder().content_width(64).content_height(40).build();
+    let preview = gtk::DrawingArea::builder()
+        .content_width(64)
+        .content_height(40)
+        .build();
 
     let left = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let sv_frame = gtk::Frame::new(None);
@@ -534,7 +565,10 @@ pub fn open_color_picker(app: &adw::Application, initial: Option<[u8; 4]>) {
     left.append(&pick_big);
 
     // Right side: format entries + copy buttons, recent colours.
-    let grid = gtk::Grid::builder().row_spacing(6).column_spacing(6).build();
+    let grid = gtk::Grid::builder()
+        .row_spacing(6)
+        .column_spacing(6)
+        .build();
     let mut entries = Vec::new();
     let mut copy_buttons = Vec::new();
     for (i, fmt) in ColorFormat::ALL.iter().enumerate() {
@@ -570,7 +604,10 @@ pub fn open_color_picker(app: &adw::Application, initial: Option<[u8; 4]>) {
             .css_classes(["heading"])
             .build(),
     );
-    let clear_btn = gtk::Button::builder().label("Clear").css_classes(["flat"]).build();
+    let clear_btn = gtk::Button::builder()
+        .label("Clear")
+        .css_classes(["flat"])
+        .build();
     recent_head.append(&clear_btn);
     let right = gtk::Box::new(gtk::Orientation::Vertical, 12);
     right.set_hexpand(true);
@@ -649,7 +686,12 @@ pub fn open_color_picker(app: &adw::Application, initial: Option<[u8; 4]>) {
         let grad = cairo::LinearGradient::new(0.0, 0.0, wf, 0.0);
         for i in 0..=6 {
             let [r, g, b] = hsv_to_rgb(i as f64 * 60.0, 1.0, 1.0);
-            grad.add_color_stop_rgb(i as f64 / 6.0, r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+            grad.add_color_stop_rgb(
+                i as f64 / 6.0,
+                r as f64 / 255.0,
+                g as f64 / 255.0,
+                b as f64 / 255.0,
+            );
         }
         if cr.set_source(&grad).is_ok() {
             cr.paint().ok();
@@ -673,13 +715,16 @@ pub fn open_color_picker(app: &adw::Application, initial: Option<[u8; 4]>) {
     let w = weak.clone();
     drag.connect_drag_begin(move |g, x, y| {
         if let (Some(ui), Some(area)) = (w.upgrade(), g.widget())
-            && let Ok(area) = area.downcast::<gtk::DrawingArea>() {
-                update_sv(&ui, &area, x, y);
-            }
+            && let Ok(area) = area.downcast::<gtk::DrawingArea>()
+        {
+            update_sv(&ui, &area, x, y);
+        }
     });
     let w = weak.clone();
     drag.connect_drag_update(move |g, dx, dy| {
-        let (Some(ui), Some((sx, sy))) = (w.upgrade(), g.start_point()) else { return };
+        let (Some(ui), Some((sx, sy))) = (w.upgrade(), g.start_point()) else {
+            return;
+        };
         if let Some(Ok(area)) = g.widget().map(|a| a.downcast::<gtk::DrawingArea>()) {
             update_sv(&ui, &area, sx + dx, sy + dy);
         }
@@ -767,13 +812,25 @@ mod tests {
         assert_eq!(format_color(c, ColorFormat::HexAlpha), "#FF000080");
         assert_eq!(format_color(c, ColorFormat::Rgb), "rgb(255, 0, 0)");
         assert_eq!(format_color(c, ColorFormat::Rgba), "rgba(255, 0, 0, 0.502)");
-        assert_eq!(format_color([1, 2, 3, 255], ColorFormat::Rgba), "rgba(1, 2, 3, 1)");
+        assert_eq!(
+            format_color([1, 2, 3, 255], ColorFormat::Rgba),
+            "rgba(1, 2, 3, 1)"
+        );
         assert_eq!(format_color(c, ColorFormat::Hsb), "hsb(0, 100%, 100%)");
         assert_eq!(format_color(c, ColorFormat::Hsl), "hsl(0, 100%, 50%)");
-        assert_eq!(format_color(c, ColorFormat::Cmyk), "cmyk(0%, 100%, 100%, 0%)");
-        assert_eq!(format_color([0, 0, 0, 255], ColorFormat::Cmyk), "cmyk(0%, 0%, 0%, 100%)");
+        assert_eq!(
+            format_color(c, ColorFormat::Cmyk),
+            "cmyk(0%, 100%, 100%, 0%)"
+        );
+        assert_eq!(
+            format_color([0, 0, 0, 255], ColorFormat::Cmyk),
+            "cmyk(0%, 0%, 0%, 100%)"
+        );
         assert_eq!(format_color([1, 2, 3, 255], ColorFormat::Decimal), "66051");
-        assert_eq!(format_color([0, 128, 255, 255], ColorFormat::Hsb), "hsb(210, 100%, 100%)");
+        assert_eq!(
+            format_color([0, 128, 255, 255], ColorFormat::Hsb),
+            "hsb(210, 100%, 100%)"
+        );
     }
 
     #[test]
@@ -799,22 +856,40 @@ mod tests {
         assert_eq!(parse_hex("00ff0080"), Some([0, 255, 0, 128]));
         assert_eq!(parse_hex("#12345"), None);
         assert_eq!(parse_hex("#zzzzzz"), None);
-        assert_eq!(parse_color("rgb(1, 2, 3)", ColorFormat::Rgb), Some([1, 2, 3, 255]));
-        assert_eq!(parse_color("rgba(1,2,3,0.5)", ColorFormat::Rgba), Some([1, 2, 3, 128]));
-        assert_eq!(parse_color("hsl(120, 100%, 50%)", ColorFormat::Hsl), Some([0, 255, 0, 255]));
-        assert_eq!(parse_color("hsb(240, 100%, 100%)", ColorFormat::Hsb), Some([0, 0, 255, 255]));
+        assert_eq!(
+            parse_color("rgb(1, 2, 3)", ColorFormat::Rgb),
+            Some([1, 2, 3, 255])
+        );
+        assert_eq!(
+            parse_color("rgba(1,2,3,0.5)", ColorFormat::Rgba),
+            Some([1, 2, 3, 128])
+        );
+        assert_eq!(
+            parse_color("hsl(120, 100%, 50%)", ColorFormat::Hsl),
+            Some([0, 255, 0, 255])
+        );
+        assert_eq!(
+            parse_color("hsb(240, 100%, 100%)", ColorFormat::Hsb),
+            Some([0, 0, 255, 255])
+        );
         assert_eq!(
             parse_color("cmyk(0%, 100%, 100%, 0%)", ColorFormat::Cmyk),
             Some([255, 0, 0, 255])
         );
-        assert_eq!(parse_color("66051", ColorFormat::Decimal), Some([1, 2, 3, 255]));
+        assert_eq!(
+            parse_color("66051", ColorFormat::Decimal),
+            Some([1, 2, 3, 255])
+        );
         assert_eq!(parse_color("99999999", ColorFormat::Decimal), None);
         for fmt in ColorFormat::ALL {
             let c = [12, 200, 77, if fmt.has_alpha() { 51 } else { 255 }];
             let parsed = parse_color(&format_color(c, fmt), fmt).unwrap();
             // HSB/HSL/CMYK round to whole percent, allow small error.
             for i in 0..4 {
-                assert!((parsed[i] as i32 - c[i] as i32).abs() <= 3, "{fmt:?} {parsed:?}");
+                assert!(
+                    (parsed[i] as i32 - c[i] as i32).abs() <= 3,
+                    "{fmt:?} {parsed:?}"
+                );
             }
         }
     }

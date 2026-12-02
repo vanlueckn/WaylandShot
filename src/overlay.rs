@@ -57,8 +57,6 @@ pub enum Selection {
     },
     Color {
         rgba: [u8; 4],
-        x: f64,
-        y: f64,
     },
     Cancelled,
 }
@@ -257,10 +255,10 @@ fn build_window(
             if let Some((sx, sy)) = g.start_point() {
                 s.pointer = Some(to_layout(sx + dx, sy + dy));
             }
-            if dx.abs() > 3.0 || dy.abs() > 3.0 {
-                if matches!(s.opts.mode, Mode::Region | Mode::RegionLight) {
-                    s.dragging = true;
-                }
+            if (dx.abs() > 3.0 || dy.abs() > 3.0)
+                && matches!(s.opts.mode, Mode::Region | Mode::RegionLight)
+            {
+                s.dragging = true;
             }
             s.redraw();
         });
@@ -364,7 +362,7 @@ fn click_result(s: &State) -> Option<Selection> {
     match s.opts.mode {
         Mode::ColorPick => {
             let rgba = s.shot.as_ref().and_then(|shot| shot.pixel(x, y))?;
-            Some(Selection::Color { rgba, x, y })
+            Some(Selection::Color { rgba })
         }
         _ => s
             .hover_rect()

@@ -22,7 +22,10 @@ fn temp_png_path() -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    std::env::temp_dir().join(format!("waylandshot-ocr-{}-{nanos}-{n}.png", std::process::id()))
+    std::env::temp_dir().join(format!(
+        "waylandshot-ocr-{}-{nanos}-{n}.png",
+        std::process::id()
+    ))
 }
 
 /// Prepare a screenshot for Tesseract: flatten transparency onto white and upscale small
@@ -48,7 +51,9 @@ pub fn recognize(img: &RgbaImage, lang: &str) -> Result<String> {
         bail!("Empty image");
     }
     let path = temp_png_path();
-    prepare(img).save(&path).context("Cannot write temporary image")?;
+    prepare(img)
+        .save(&path)
+        .context("Cannot write temporary image")?;
     let mut cmd = Command::new("tesseract");
     cmd.arg(&path).arg("stdout");
     if !lang.trim().is_empty() {
@@ -68,7 +73,14 @@ pub fn recognize(img: &RgbaImage, lang: &str) -> Result<String> {
             .filter(|l| !l.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        bail!("Tesseract failed: {}", if msg.is_empty() { out.status.to_string() } else { msg });
+        bail!(
+            "Tesseract failed: {}",
+            if msg.is_empty() {
+                out.status.to_string()
+            } else {
+                msg
+            }
+        );
     }
     let text = String::from_utf8_lossy(&out.stdout);
     Ok(text.trim_end().replace('\u{c}', "").trim_end().to_string())
@@ -137,7 +149,11 @@ impl Ui {
     }
 
     fn run(self: &Rc<Self>) {
-        let lang = self.langs.get(self.lang.selected() as usize).cloned().unwrap_or_default();
+        let lang = self
+            .langs
+            .get(self.lang.selected() as usize)
+            .cloned()
+            .unwrap_or_default();
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
         self.spinner.set_spinning(true);
@@ -174,7 +190,11 @@ impl Ui {
     }
 
     fn open_url(&self, url: &str) {
-        gtk::UriLauncher::new(url).launch(self.win.upgrade().as_ref(), None::<&gio::Cancellable>, |_| {});
+        gtk::UriLauncher::new(url).launch(
+            self.win.upgrade().as_ref(),
+            None::<&gio::Cancellable>,
+            |_| {},
+        );
     }
 }
 
@@ -185,7 +205,10 @@ fn keep_alive<T: 'static>(win: &impl IsA<gtk::Widget>, value: T) {
 }
 
 fn icon_button(icon: &str, label: &str) -> gtk::Button {
-    let content = adw::ButtonContent::builder().icon_name(icon).label(label).build();
+    let content = adw::ButtonContent::builder()
+        .icon_name(icon)
+        .label(label)
+        .build();
     gtk::Button::builder().child(&content).build()
 }
 
@@ -205,7 +228,11 @@ pub fn open_ocr_window(app: &adw::Application, img: RgbaImage, lang: String) {
         .build();
 
     let mut langs = available_languages();
-    let lang = if lang.trim().is_empty() { "eng".to_string() } else { lang.trim().to_string() };
+    let lang = if lang.trim().is_empty() {
+        "eng".to_string()
+    } else {
+        lang.trim().to_string()
+    };
     if !langs.contains(&lang) {
         langs.insert(0, lang.clone());
     }
@@ -239,7 +266,10 @@ pub fn open_ocr_window(app: &adw::Application, img: RgbaImage, lang: String) {
         .left_margin(8)
         .right_margin(8)
         .build();
-    let scroll = gtk::ScrolledWindow::builder().child(&tv).vexpand(true).build();
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&tv)
+        .vexpand(true)
+        .build();
     let frame = gtk::Frame::new(None);
     frame.set_child(Some(&scroll));
     let paned = gtk::Paned::builder()
@@ -328,7 +358,10 @@ pub fn open_ocr_window(app: &adw::Application, img: RgbaImage, lang: String) {
     search.connect_clicked(move |_| {
         if let Some(ui) = w.upgrade() {
             let q = ui.text().split_whitespace().collect::<Vec<_>>().join(" ");
-            ui.open_url(&format!("https://www.google.com/search?q={}", urlencoding::encode(&q)));
+            ui.open_url(&format!(
+                "https://www.google.com/search?q={}",
+                urlencoding::encode(&q)
+            ));
         }
     });
 
@@ -344,7 +377,10 @@ mod tests {
     #[test]
     fn lang_list_parsing() {
         let out = "List of available languages in \"/usr/share/tessdata/\" (3):\neng\nosd\ndeu\n";
-        assert_eq!(parse_lang_list(out), vec!["deu".to_string(), "eng".to_string()]);
+        assert_eq!(
+            parse_lang_list(out),
+            vec!["deu".to_string(), "eng".to_string()]
+        );
     }
 
     #[test]

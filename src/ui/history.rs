@@ -17,7 +17,7 @@ fn item_menu(item: &HistoryItem, anchor: &gtk::Widget, x: f64, y: f64, reload: R
     popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
     popover.add_css_class("menu");
     let b = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let mut add = |label: &str, f: Box<dyn Fn()>| {
+    let add = |label: &str, f: Box<dyn Fn()>| {
         let btn = gtk::Button::with_label(label);
         btn.add_css_class("flat");
         if let Some(l) = btn.child().and_downcast::<gtk::Label>() {

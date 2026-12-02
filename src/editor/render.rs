@@ -32,8 +32,14 @@ impl Bgra {
     }
 
     pub fn into_surface(self) -> ImageSurface {
-        ImageSurface::create_for_data(self.data, Format::ARgb32, self.width, self.height, self.stride)
-            .expect("cairo image surface")
+        ImageSurface::create_for_data(
+            self.data,
+            Format::ARgb32,
+            self.width,
+            self.height,
+            self.stride,
+        )
+        .expect("cairo image surface")
     }
 
     /// Take the pixels back out of a surface. The surface must not be referenced elsewhere.
@@ -250,9 +256,23 @@ pub fn render_shapes(surface: &mut ImageSurface, shapes: &[Shape]) {
                 if let Ok(mut data) = surface.data() {
                     let r = shape.bounds();
                     if shape.kind == ShapeKind::Blur {
-                        blur(&mut data, w, h, stride, r, shape.style.blur_radius.round() as u32);
+                        blur(
+                            &mut data,
+                            w,
+                            h,
+                            stride,
+                            r,
+                            shape.style.blur_radius.round() as u32,
+                        );
                     } else {
-                        pixelate(&mut data, w, h, stride, r, shape.style.pixel_size.round() as u32);
+                        pixelate(
+                            &mut data,
+                            w,
+                            h,
+                            stride,
+                            r,
+                            shape.style.pixel_size.round() as u32,
+                        );
                     }
                 }
                 surface.mark_dirty();

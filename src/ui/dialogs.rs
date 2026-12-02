@@ -250,15 +250,15 @@ pub fn after_upload_window(app: &App, r: &UploadResult, file: Option<&Path>) {
         group.add(&row);
     }
     page.add(&group);
-    if !url.is_empty() {
-        if let Ok(qr) = qr_image(&url) {
-            let g = adw::PreferencesGroup::builder().title("QR code").build();
-            let pic = gtk::Picture::for_paintable(&crate::imgutil::to_texture(&qr));
-            pic.set_size_request(180, 180);
-            pic.set_content_fit(gtk::ContentFit::Contain);
-            g.add(&pic);
-            page.add(&g);
-        }
+    if !url.is_empty()
+        && let Ok(qr) = qr_image(&url)
+    {
+        let g = adw::PreferencesGroup::builder().title("QR code").build();
+        let pic = gtk::Picture::for_paintable(&crate::imgutil::to_texture(&qr));
+        pic.set_size_request(180, 180);
+        pic.set_content_fit(gtk::ContentFit::Contain);
+        g.add(&pic);
+        page.add(&g);
     }
     view.set_content(Some(&page));
     win.present();
@@ -364,8 +364,8 @@ pub async fn text_input(app: &App, title: &str, initial: &str, multiline: bool) 
     let ok = gtk::Button::with_label(if multiline { "Upload" } else { "OK" });
     ok.add_css_class("suggested-action");
     header.pack_end(&ok);
-    let get_text: Rc<dyn Fn() -> String>;
-    if multiline {
+
+    let get_text: Rc<dyn Fn() -> String> = if multiline {
         let tv = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .monospace(true)
@@ -379,10 +379,10 @@ pub async fn text_input(app: &App, title: &str, initial: &str, multiline: bool) 
             .vexpand(true)
             .build();
         view.set_content(Some(&sc));
-        get_text = Rc::new(move || {
+        Rc::new(move || {
             let b = tv.buffer();
             b.text(&b.start_iter(), &b.end_iter(), false).to_string()
-        });
+        })
     } else {
         let entry = gtk::Entry::builder()
             .text(initial)
@@ -395,8 +395,8 @@ pub async fn text_input(app: &App, title: &str, initial: &str, multiline: bool) 
         view.set_content(Some(&entry));
         let okc = ok.clone();
         entry.connect_activate(move |_| okc.emit_clicked());
-        get_text = Rc::new(move || entry.text().to_string());
-    }
+        Rc::new(move || entry.text().to_string())
+    };
     {
         let tx = tx.clone();
         let w = win.downgrade();

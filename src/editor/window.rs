@@ -24,18 +24,37 @@ pub const MARGIN: f64 = 24.0;
 const HANDLE: f64 = 4.5;
 const PICK: f64 = 8.0;
 const ZOOM_STEPS: &[f64] = &[
-    0.05, 0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0,
+    0.05, 0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0,
+    32.0,
 ];
 const ACCENT: (f64, f64, f64) = (0.21, 0.52, 0.89);
 
 pub enum Drag {
     None,
-    Create { id: u64 },
-    Move { id: u64, start: Point, orig: Box<Shape> },
-    Resize { id: u64, handle: Handle, orig: Box<Shape> },
-    CropNew { anchor: Point },
-    CropMove { start: Point, orig: Rect },
-    CropResize { handle: Handle, orig: Rect },
+    Create {
+        id: u64,
+    },
+    Move {
+        id: u64,
+        start: Point,
+        orig: Box<Shape>,
+    },
+    Resize {
+        id: u64,
+        handle: Handle,
+        orig: Box<Shape>,
+    },
+    CropNew {
+        anchor: Point,
+    },
+    CropMove {
+        start: Point,
+        orig: Rect,
+    },
+    CropResize {
+        handle: Handle,
+        orig: Rect,
+    },
 }
 
 pub struct State {
@@ -212,15 +231,27 @@ impl Editor {
         file.append_item(&menu_item("Print…", "ed.print", Some("<Ctrl>p")));
         menu.append_section(None, &file);
         let insert = gio::Menu::new();
-        insert.append_item(&menu_item("Insert image from file…", "ed.insert-file", None));
-        insert.append_item(&menu_item("Insert image from clipboard", "ed.insert-clipboard", Some("<Ctrl>v")));
+        insert.append_item(&menu_item(
+            "Insert image from file…",
+            "ed.insert-file",
+            None,
+        ));
+        insert.append_item(&menu_item(
+            "Insert image from clipboard",
+            "ed.insert-clipboard",
+            Some("<Ctrl>v"),
+        ));
         menu.append_section(None, &insert);
         let canvas_menu = gio::Menu::new();
         canvas_menu.append_item(&menu_item("Add padding…", "ed.pad", None));
         canvas_menu.append_item(&menu_item("Resize image…", "ed.resize", None));
         canvas_menu.append_item(&menu_item("Auto crop", "ed.auto-crop", None));
         canvas_menu.append_item(&menu_item("Rotate 90° clockwise", "ed.rotate-cw", None));
-        canvas_menu.append_item(&menu_item("Rotate 90° counter-clockwise", "ed.rotate-ccw", None));
+        canvas_menu.append_item(&menu_item(
+            "Rotate 90° counter-clockwise",
+            "ed.rotate-ccw",
+            None,
+        ));
         canvas_menu.append_item(&menu_item("Flip horizontally", "ed.flip-h", None));
         canvas_menu.append_item(&menu_item("Flip vertically", "ed.flip-v", None));
         menu.append_submenu(Some("Canvas"), &canvas_menu);
@@ -243,7 +274,12 @@ impl Editor {
             .build();
         header.pack_end(&continue_btn);
         let upload_btn = gtk::Button::builder()
-            .child(&adw::ButtonContent::builder().icon_name("send-to-symbolic").label("Upload").build())
+            .child(
+                &adw::ButtonContent::builder()
+                    .icon_name("send-to-symbolic")
+                    .label("Upload")
+                    .build(),
+            )
             .tooltip_text("Upload the image")
             .action_name("ed.upload")
             .focus_on_click(false)
@@ -345,7 +381,11 @@ impl Editor {
         let s2 = gio::Menu::new();
         s2.append_item(&menu_item("Bring to front", "ed.to-front", Some("Home")));
         s2.append_item(&menu_item("Bring forward", "ed.forward", Some("Page_Up")));
-        s2.append_item(&menu_item("Send backward", "ed.backward", Some("Page_Down")));
+        s2.append_item(&menu_item(
+            "Send backward",
+            "ed.backward",
+            Some("Page_Down"),
+        ));
         s2.append_item(&menu_item("Send to back", "ed.to-back", Some("End")));
         ctx.append_section(None, &s2);
         let context_menu = gtk::PopoverMenu::from_model(Some(&ctx));
@@ -426,7 +466,12 @@ impl Editor {
             icon.set_content_height(16);
             icon.set_draw_func(move |area, cr, _, _| {
                 let c = area.color();
-                cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
+                cr.set_source_rgba(
+                    c.red() as f64,
+                    c.green() as f64,
+                    c.blue() as f64,
+                    c.alpha() as f64,
+                );
                 super::tools::draw_icon(cr, tool);
             });
             let btn = gtk::ToggleButton::builder()
@@ -461,7 +506,12 @@ impl Editor {
         icon.set_content_height(16);
         icon.set_draw_func(|area, cr, _, _| {
             let c = area.color();
-            cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
+            cr.set_source_rgba(
+                c.red() as f64,
+                c.green() as f64,
+                c.blue() as f64,
+                c.alpha() as f64,
+            );
             super::tools::draw_icon(cr, Tool::Draw(ShapeKind::Image));
         });
         let insert = gtk::MenuButton::builder()
@@ -472,7 +522,11 @@ impl Editor {
             .build();
         let m = gio::Menu::new();
         m.append_item(&menu_item("From file…", "ed.insert-file", None));
-        m.append_item(&menu_item("From clipboard", "ed.insert-clipboard", Some("<Ctrl>v")));
+        m.append_item(&menu_item(
+            "From clipboard",
+            "ed.insert-clipboard",
+            Some("<Ctrl>v"),
+        ));
         insert.set_menu_model(Some(&m));
         toolbar.append(&insert);
         *self.tool_buttons.borrow_mut() = buttons;
@@ -482,24 +536,32 @@ impl Editor {
         let add = |name: &str, f: fn(&Rc<Editor>)| {
             let a = gio::SimpleAction::new(name, None);
             let w = Rc::downgrade(self);
-            a.connect_activate(move |_, _| with(&w, |ed| f(ed)));
+            a.connect_activate(move |_, _| with(&w, f));
             self.actions.add_action(&a);
         };
         add("undo", |ed| ed.undo());
         add("redo", |ed| ed.redo());
-        add("save", |ed| io::save(ed));
-        add("save-as", |ed| io::save_as(ed));
-        add("copy", |ed| io::copy(ed));
-        add("print", |ed| io::print(ed));
-        add("insert-file", |ed| io::insert_from_file(ed));
-        add("insert-clipboard", |ed| io::insert_from_clipboard(ed));
-        add("pad", |ed| io::pad_dialog(ed));
-        add("resize", |ed| io::resize_dialog(ed));
+        add("save", io::save);
+        add("save-as", io::save_as);
+        add("copy", io::copy);
+        add("print", io::print);
+        add("insert-file", io::insert_from_file);
+        add("insert-clipboard", io::insert_from_clipboard);
+        add("pad", io::pad_dialog);
+        add("resize", io::resize_dialog);
         add("auto-crop", |ed| ed.auto_crop());
-        add("rotate-cw", |ed| ed.flatten("Rotate", |i| image::imageops::rotate90(&i)));
-        add("rotate-ccw", |ed| ed.flatten("Rotate", |i| image::imageops::rotate270(&i)));
-        add("flip-h", |ed| ed.flatten("Flip", |i| image::imageops::flip_horizontal(&i)));
-        add("flip-v", |ed| ed.flatten("Flip", |i| image::imageops::flip_vertical(&i)));
+        add("rotate-cw", |ed| {
+            ed.flatten("Rotate", |i| image::imageops::rotate90(&i))
+        });
+        add("rotate-ccw", |ed| {
+            ed.flatten("Rotate", |i| image::imageops::rotate270(&i))
+        });
+        add("flip-h", |ed| {
+            ed.flatten("Flip", |i| image::imageops::flip_horizontal(&i))
+        });
+        add("flip-v", |ed| {
+            ed.flatten("Flip", |i| image::imageops::flip_vertical(&i))
+        });
         add("continue", |ed| ed.finish(Finish::Continue));
         add("upload", |ed| ed.finish(Finish::Upload));
         add("close", |ed| ed.request_close());
@@ -552,13 +614,17 @@ impl Editor {
         let key = gtk::EventControllerKey::new();
         let w = Rc::downgrade(self);
         key.connect_key_pressed(move |_, k, _, m| {
-            w.upgrade().map(|ed| ed.handle_key(k, m)).unwrap_or(glib::Propagation::Proceed)
+            w.upgrade()
+                .map(|ed| ed.handle_key(k, m))
+                .unwrap_or(glib::Propagation::Proceed)
         });
         self.window.add_controller(key);
         let key = gtk::EventControllerKey::new();
         let w = Rc::downgrade(self);
         key.connect_key_pressed(move |_, k, _, m| {
-            w.upgrade().map(|ed| ed.handle_key(k, m)).unwrap_or(glib::Propagation::Proceed)
+            w.upgrade()
+                .map(|ed| ed.handle_key(k, m))
+                .unwrap_or(glib::Propagation::Proceed)
         });
         self.canvas.add_controller(key);
 
@@ -607,8 +673,12 @@ impl Editor {
         });
         let w = Rc::downgrade(self);
         drag.connect_drag_update(move |g, dx, dy| {
-            let Some((sx, sy)) = g.start_point() else { return };
-            with(&w, |ed| ed.drag_update(sx + dx, sy + dy, g.current_event_state()));
+            let Some((sx, sy)) = g.start_point() else {
+                return;
+            };
+            with(&w, |ed| {
+                ed.drag_update(sx + dx, sy + dy, g.current_event_state())
+            });
         });
         let w = Rc::downgrade(self);
         drag.connect_drag_end(move |_, _, _| {
@@ -624,7 +694,10 @@ impl Editor {
         let o = origin.clone();
         pan.connect_drag_begin(move |_, _, _| {
             with(&w, |ed| {
-                o.set((ed.scroller.hadjustment().value(), ed.scroller.vadjustment().value()));
+                o.set((
+                    ed.scroller.hadjustment().value(),
+                    ed.scroller.vadjustment().value(),
+                ));
                 ed.canvas.set_cursor_from_name(Some("grabbing"));
             });
         });
@@ -657,13 +730,15 @@ impl Editor {
         let w = Rc::downgrade(self);
         drop.connect_drop(move |_, value, _, _| {
             with(&w, |ed| {
-                if let Ok(tex) = value.get::<gdk::Texture>() {
-                    if let Some(img) = io::rgba_from_texture(&tex) {
-                        ed.insert_image(img);
-                        return true;
-                    }
+                if let Ok(tex) = value.get::<gdk::Texture>()
+                    && let Some(img) = io::rgba_from_texture(&tex)
+                {
+                    ed.insert_image(img);
+                    return true;
                 }
-                let Ok(files) = value.get::<gdk::FileList>() else { return false };
+                let Ok(files) = value.get::<gdk::FileList>() else {
+                    return false;
+                };
                 let mut any = false;
                 for f in files.files() {
                     let Some(path) = f.path() else { continue };
@@ -699,10 +774,15 @@ impl Editor {
         motion2.connect_motion(move |_, x, y| p2.set(Some((x, y))));
         self.canvas.add_controller(motion2);
         scroll.connect_scroll(move |c, _, dy| {
-            if !c.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) {
+            if !c
+                .current_event_state()
+                .contains(gdk::ModifierType::CONTROL_MASK)
+            {
                 return glib::Propagation::Proceed;
             }
-            with(&w, |ed| ed.zoom_step(if dy < 0.0 { 1 } else { -1 }, pointer.get()));
+            with(&w, |ed| {
+                ed.zoom_step(if dy < 0.0 { 1 } else { -1 }, pointer.get())
+            });
             glib::Propagation::Stop
         });
         self.canvas.add_controller(scroll);
@@ -740,9 +820,12 @@ impl Editor {
             let st = self.st.borrow();
             (st.doc.width() as f64, st.doc.height() as f64)
         };
-        self.canvas.set_content_width((w * s + 2.0 * MARGIN).ceil() as i32);
-        self.canvas.set_content_height((h * s + 2.0 * MARGIN).ceil() as i32);
-        self.zoom_label.set_text(&format!("{:.0}%", self.st.borrow().zoom * 100.0));
+        self.canvas
+            .set_content_width((w * s + 2.0 * MARGIN).ceil() as i32);
+        self.canvas
+            .set_content_height((h * s + 2.0 * MARGIN).ceil() as i32);
+        self.zoom_label
+            .set_text(&format!("{:.0}%", self.st.borrow().zoom * 100.0));
         self.size_label.set_text(&format!("{} × {}", w, h));
         self.canvas.queue_draw();
     }
@@ -755,7 +838,13 @@ impl Editor {
             let (hx, vy) = (self.scroller.hadjustment(), self.scroller.vadjustment());
             let cx = hx.value() + hx.page_size() / 2.0;
             let cy = vy.value() + vy.page_size() / 2.0;
-            map_point(&self.scroller, &self.canvas, cx - hx.value(), cy - vy.value()).unwrap_or((cx, cy))
+            map_point(
+                &self.scroller,
+                &self.canvas,
+                cx - hx.value(),
+                cy - vy.value(),
+            )
+            .unwrap_or((cx, cy))
         });
         let img_pt = self.to_image(ax, ay);
         let in_view = map_point(&self.canvas, &self.scroller, ax, ay);
@@ -781,9 +870,18 @@ impl Editor {
     pub fn zoom_step(&self, dir: i32, anchor: Option<(f64, f64)>) {
         let z = self.st.borrow().zoom;
         let next = if dir > 0 {
-            ZOOM_STEPS.iter().copied().find(|&s| s > z * 1.001).unwrap_or(z)
+            ZOOM_STEPS
+                .iter()
+                .copied()
+                .find(|&s| s > z * 1.001)
+                .unwrap_or(z)
         } else {
-            ZOOM_STEPS.iter().rev().copied().find(|&s| s < z * 0.999).unwrap_or(z)
+            ZOOM_STEPS
+                .iter()
+                .rev()
+                .copied()
+                .find(|&s| s < z * 0.999)
+                .unwrap_or(z)
         };
         self.set_zoom(next, anchor);
     }
@@ -825,16 +923,28 @@ impl Editor {
             ("backward", sel.is_some()),
             ("to-back", sel.is_some()),
         ] {
-            if let Some(a) = self.actions.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+            if let Some(a) = self
+                .actions
+                .lookup_action(name)
+                .and_downcast::<gio::SimpleAction>()
+            {
                 a.set_enabled(on);
             }
         }
         self.undo_btn.set_sensitive(st.history.can_undo());
         self.redo_btn.set_sensitive(st.history.can_redo());
-        if let Some(a) = self.actions.lookup_action("undo").and_downcast::<gio::SimpleAction>() {
+        if let Some(a) = self
+            .actions
+            .lookup_action("undo")
+            .and_downcast::<gio::SimpleAction>()
+        {
             a.set_enabled(st.history.can_undo());
         }
-        if let Some(a) = self.actions.lookup_action("redo").and_downcast::<gio::SimpleAction>() {
+        if let Some(a) = self
+            .actions
+            .lookup_action("redo")
+            .and_downcast::<gio::SimpleAction>()
+        {
             a.set_enabled(st.history.can_redo());
         }
         let name = st
@@ -895,15 +1005,15 @@ impl Editor {
         cr.restore().ok();
 
         // Hover outline.
-        if let Some(id) = st.hover.filter(|h| Some(*h) != st.selected) {
-            if let Some(s) = st.doc.get(id) {
-                let b = s.bounds();
-                let tl = self.to_widget_raw(b.tl(), scale);
-                cr.rectangle(tl.x - 0.5, tl.y - 0.5, b.w * scale + 1.0, b.h * scale + 1.0);
-                cr.set_source_rgba(ACCENT.0, ACCENT.1, ACCENT.2, 0.6);
-                cr.set_line_width(1.0);
-                let _ = cr.stroke();
-            }
+        if let Some(id) = st.hover.filter(|h| Some(*h) != st.selected)
+            && let Some(s) = st.doc.get(id)
+        {
+            let b = s.bounds();
+            let tl = self.to_widget_raw(b.tl(), scale);
+            cr.rectangle(tl.x - 0.5, tl.y - 0.5, b.w * scale + 1.0, b.h * scale + 1.0);
+            cr.set_source_rgba(ACCENT.0, ACCENT.1, ACCENT.2, 0.6);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
         }
 
         // Selection.
@@ -911,7 +1021,12 @@ impl Editor {
             if !s.kind.is_line() {
                 let b = s.bounds();
                 let tl = self.to_widget_raw(b.tl(), scale);
-                cr.rectangle(tl.x.round() + 0.5, tl.y.round() + 0.5, (b.w * scale).round(), (b.h * scale).round());
+                cr.rectangle(
+                    tl.x.round() + 0.5,
+                    tl.y.round() + 0.5,
+                    (b.w * scale).round(),
+                    (b.h * scale).round(),
+                );
                 cr.set_line_width(1.0);
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.9);
                 let _ = cr.stroke_preserve();
@@ -936,7 +1051,12 @@ impl Editor {
             cr.set_source_rgba(0.0, 0.0, 0.0, 0.55);
             let _ = cr.fill();
             cr.set_fill_rule(cairo::FillRule::Winding);
-            cr.rectangle(tl.x.round() + 0.5, tl.y.round() + 0.5, cw.round(), ch.round());
+            cr.rectangle(
+                tl.x.round() + 0.5,
+                tl.y.round() + 0.5,
+                cw.round(),
+                ch.round(),
+            );
             cr.set_line_width(1.0);
             cr.set_source_rgb(1.0, 1.0, 1.0);
             let _ = cr.stroke();
@@ -982,7 +1102,12 @@ impl Editor {
             b.set_active(*t == tool);
         }
         self.updating.set(false);
-        self.canvas.set_cursor_from_name(Some(if tool == Tool::Select { "default" } else { "crosshair" }));
+        self.canvas
+            .set_cursor_from_name(Some(if tool == Tool::Select {
+                "default"
+            } else {
+                "crosshair"
+            }));
         sidebar::rebuild(self);
         self.canvas.queue_draw();
         self.canvas.grab_focus();
@@ -1054,7 +1179,10 @@ impl Editor {
     pub fn set_sticker(&self, emoji: &str) {
         let mut st = self.st.borrow_mut();
         st.cfg.sticker = emoji.to_string();
-        if let Some(id) = st.selected.filter(|_| st.selected_shape().is_some_and(|s| s.kind == ShapeKind::Sticker)) {
+        if let Some(id) = st.selected.filter(|_| {
+            st.selected_shape()
+                .is_some_and(|s| s.kind == ShapeKind::Sticker)
+        }) {
             st.begin_change();
             if let Some(s) = st.doc.get_mut(id) {
                 s.text = emoji.to_string();
@@ -1152,7 +1280,11 @@ impl Editor {
                 let idx = st.doc.index_of(s.id).unwrap_or(0);
                 st.begin_change();
                 st.start_prefix(idx);
-                st.drag = Drag::Resize { id: s.id, handle: h, orig: Box::new(s) };
+                st.drag = Drag::Resize {
+                    id: s.id,
+                    handle: h,
+                    orig: Box::new(s),
+                };
                 return;
             }
         }
@@ -1163,9 +1295,16 @@ impl Editor {
             if tool == Tool::Select {
                 st.doc.hit(p, tol)
             } else {
-                let sel = st.selected.filter(|id| st.doc.get(*id).is_some_and(|s| s.hit(p, tol)));
+                let sel = st
+                    .selected
+                    .filter(|id| st.doc.get(*id).is_some_and(|s| s.hit(p, tol)));
                 sel.or_else(|| {
-                    st.doc.shapes.iter().rev().find(|s| s.hit_strict(p, tol)).map(|s| s.id)
+                    st.doc
+                        .shapes
+                        .iter()
+                        .rev()
+                        .find(|s| s.hit_strict(p, tol))
+                        .map(|s| s.id)
                 })
             }
         };
@@ -1176,7 +1315,11 @@ impl Editor {
             let idx = st.doc.index_of(id).unwrap_or(0);
             st.begin_change();
             st.start_prefix(idx);
-            st.drag = Drag::Move { id, start: p, orig: Box::new(orig) };
+            st.drag = Drag::Move {
+                id,
+                start: p,
+                orig: Box::new(orig),
+            };
             self.canvas.set_cursor_from_name(Some("grabbing"));
             return;
         }
@@ -1238,7 +1381,11 @@ impl Editor {
             Drag::Move { id, start, orig } => {
                 let mut d = p.sub(*start);
                 if shift {
-                    if d.x.abs() > d.y.abs() { d.y = 0.0 } else { d.x = 0.0 }
+                    if d.x.abs() > d.y.abs() {
+                        d.y = 0.0
+                    } else {
+                        d.x = 0.0
+                    }
                 }
                 let mut moved = (**orig).clone();
                 moved.translate(d);
@@ -1262,7 +1409,10 @@ impl Editor {
                     let d = r.w.max(r.h);
                     r = Rect::from_points(
                         *anchor,
-                        Point::new(anchor.x + d.copysign(p.x - anchor.x), anchor.y + d.copysign(p.y - anchor.y)),
+                        Point::new(
+                            anchor.x + d.copysign(p.x - anchor.x),
+                            anchor.y + d.copysign(p.y - anchor.y),
+                        ),
                     );
                 }
                 crop = Some(r);
@@ -1275,12 +1425,20 @@ impl Editor {
             }
             Drag::CropResize { handle, orig } => {
                 let p = Point::new(p.x.clamp(0.0, iw), p.y.clamp(0.0, ih));
-                crop = orig.resized(*handle, p, shift).intersect(&image_rect).or(Some(Rect::new(p.x, p.y, 0.0, 0.0)));
+                crop = orig
+                    .resized(*handle, p, shift)
+                    .intersect(&image_rect)
+                    .or(Some(Rect::new(p.x, p.y, 0.0, 0.0)));
             }
         }
-        if matches!(st.drag, Drag::CropNew { .. } | Drag::CropMove { .. } | Drag::CropResize { .. }) {
+        if matches!(
+            st.drag,
+            Drag::CropNew { .. } | Drag::CropMove { .. } | Drag::CropResize { .. }
+        ) {
             st.crop = crop;
-            let label = crop.map(|c| format!("{} × {}", c.w.round(), c.h.round())).unwrap_or_default();
+            let label = crop
+                .map(|c| format!("{} × {}", c.w.round(), c.h.round()))
+                .unwrap_or_default();
             drop(st);
             self.pos_label.set_text(&label);
             self.canvas.queue_draw();
@@ -1324,7 +1482,10 @@ impl Editor {
             Drag::Move { id, orig, .. } | Drag::Resize { id, orig, .. } => {
                 let mut st = self.st.borrow_mut();
                 let unchanged = st.doc.get(id).is_some_and(|s| {
-                    s.start == orig.start && s.end == orig.end && s.tail == orig.tail && s.points == orig.points
+                    s.start == orig.start
+                        && s.end == orig.end
+                        && s.tail == orig.tail
+                        && s.points == orig.points
                 });
                 if unchanged {
                     st.cancel_change();
@@ -1332,7 +1493,12 @@ impl Editor {
                 drop(st);
                 self.changed();
                 let tool = self.st.borrow().tool;
-                self.canvas.set_cursor_from_name(Some(if tool == Tool::Select { "default" } else { "crosshair" }));
+                self.canvas
+                    .set_cursor_from_name(Some(if tool == Tool::Select {
+                        "default"
+                    } else {
+                        "crosshair"
+                    }));
             }
             Drag::CropNew { .. } | Drag::CropMove { .. } | Drag::CropResize { .. } => {
                 let mut st = self.st.borrow_mut();
@@ -1370,17 +1536,23 @@ impl Editor {
                 return;
             }
             let hit = self.st.borrow().doc.hit(p, tol);
-            if let Some(id) = hit {
-                if self.st.borrow().doc.get(id).is_some_and(|s| s.kind.is_text()) {
-                    self.clone().edit_text(id, true);
-                }
+            if let Some(id) = hit
+                && self
+                    .st
+                    .borrow()
+                    .doc
+                    .get(id)
+                    .is_some_and(|s| s.kind.is_text())
+            {
+                self.clone().edit_text(id, true);
             }
         }
     }
 
     fn hover(self: &Rc<Self>, x: f64, y: f64) {
         let p = self.to_image(x, y);
-        self.pos_label.set_text(&format!("{:.0}, {:.0}", p.x.floor(), p.y.floor()));
+        self.pos_label
+            .set_text(&format!("{:.0}, {:.0}", p.x.floor(), p.y.floor()));
         if !matches!(self.st.borrow().drag, Drag::None) {
             return;
         }
@@ -1395,15 +1567,20 @@ impl Editor {
             } else {
                 st.selected
                     .filter(|id| st.doc.get(*id).is_some_and(|s| s.hit(p, tol)))
-                    .or_else(|| st.doc.shapes.iter().rev().find(|s| s.hit_strict(p, tol)).map(|s| s.id))
+                    .or_else(|| {
+                        st.doc
+                            .shapes
+                            .iter()
+                            .rev()
+                            .find(|s| s.hit_strict(p, tol))
+                            .map(|s| s.id)
+                    })
             };
             (st.tool, hit, st.crop)
         };
         let cursor = if let Some(h) = handle {
             h.cursor()
-        } else if hit.is_some() {
-            "move"
-        } else if tool == Tool::Crop && crop.is_some_and(|c| c.contains(p)) {
+        } else if hit.is_some() || (tool == Tool::Crop && crop.is_some_and(|c| c.contains(p))) {
             "move"
         } else if tool == Tool::Select {
             "default"
@@ -1520,7 +1697,11 @@ impl Editor {
                 return;
             }
             let cur = st.doc.clone();
-            let res = if undo { st.history.undo(cur) } else { st.history.redo(cur) };
+            let res = if undo {
+                st.history.undo(cur)
+            } else {
+                st.history.redo(cur)
+            };
             match res {
                 Ok(doc) => st.doc = doc,
                 Err(_) => return,
@@ -1551,7 +1732,9 @@ impl Editor {
 
     pub fn duplicate(self: &Rc<Self>) {
         let mut st = self.st.borrow_mut();
-        let Some(mut s) = st.selected_shape().cloned() else { return };
+        let Some(mut s) = st.selected_shape().cloned() else {
+            return;
+        };
         st.begin_change();
         s.id = st.new_id();
         s.translate(Point::new(12.0, 12.0));
@@ -1683,7 +1866,12 @@ impl Editor {
             st.begin_change();
             let id = st.new_id();
             let style = st.cfg.style(ShapeKind::Image).clone();
-            let mut shape = Shape::new(id, ShapeKind::Image, Point::new(c.x - w / 2.0, c.y - h / 2.0), style);
+            let mut shape = Shape::new(
+                id,
+                ShapeKind::Image,
+                Point::new(c.x - w / 2.0, c.y - h / 2.0),
+                style,
+            );
             shape.end = Point::new(c.x + w / 2.0, c.y + h / 2.0);
             shape.image = Some(InsertedImage::new(img));
             st.doc.shapes.push(shape);
@@ -1875,7 +2063,12 @@ enum Reorder {
     Back,
 }
 
-fn map_point(from: &impl IsA<gtk::Widget>, to: &impl IsA<gtk::Widget>, x: f64, y: f64) -> Option<(f64, f64)> {
+fn map_point(
+    from: &impl IsA<gtk::Widget>,
+    to: &impl IsA<gtk::Widget>,
+    x: f64,
+    y: f64,
+) -> Option<(f64, f64)> {
     from.compute_point(to, &gtk::graphene::Point::new(x as f32, y as f32))
         .map(|p| (p.x() as f64, p.y() as f64))
 }

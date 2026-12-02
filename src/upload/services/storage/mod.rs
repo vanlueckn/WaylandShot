@@ -37,8 +37,7 @@ pub fn services() -> Vec<Box<dyn Service>> {
     ]
 }
 
-pub(crate) const PATTERN_HELP: &str =
-    "Placeholders: %y year, %yy 2-digit year, %mo month, %mon month name, %d day, %h hour, %mi minute, \
+pub(crate) const PATTERN_HELP: &str = "Placeholders: %y year, %yy 2-digit year, %mo month, %mon month name, %d day, %h hour, %mi minute, \
      %s second, %ms millisecond, %unix timestamp, %ra{n} random letters+digits, %rn{n} random digits, %guid";
 
 /// Fields shared by all storage services: upload path, random name, custom URL.
@@ -59,8 +58,20 @@ pub(crate) fn custom_url_field(label: &'static str) -> Field {
 
 /// Expand ShareX-like name pattern placeholders using the given time.
 pub(crate) fn expand_pattern_at<Tz: TimeZone>(pattern: &str, now: &DateTime<Tz>) -> String {
-    const MONTHS: [&str; 12] =
-        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
     let mut out = String::with_capacity(pattern.len() + 16);
     let mut rest = pattern;
     // Longest token first so %mon wins over %mo, %ms over %mi etc.
@@ -69,12 +80,11 @@ pub(crate) fn expand_pattern_at<Tz: TimeZone>(pattern: &str, now: &DateTime<Tz>)
         let tail = &rest[pos + 1..];
         let take_count = |t: &str| -> (usize, usize) {
             // "{n}" after a token
-            if let Some(stripped) = t.strip_prefix('{') {
-                if let Some(end) = stripped.find('}') {
-                    if let Ok(n) = stripped[..end].parse::<usize>() {
-                        return (n.min(256), end + 2);
-                    }
-                }
+            if let Some(stripped) = t.strip_prefix('{')
+                && let Some(end) = stripped.find('}')
+                && let Ok(n) = stripped[..end].parse::<usize>()
+            {
+                return (n.min(256), end + 2);
             }
             (8, 0)
         };
@@ -88,7 +98,12 @@ pub(crate) fn expand_pattern_at<Tz: TimeZone>(pattern: &str, now: &DateTime<Tz>)
         } else if let Some(t) = tail.strip_prefix("rn") {
             let (n, extra) = take_count(t);
             let mut rng = rand::thread_rng();
-            ((0..n).map(|_| char::from(b'0' + rng.gen_range(0..10))).collect(), 2 + extra)
+            (
+                (0..n)
+                    .map(|_| char::from(b'0' + rng.gen_range(0..10)))
+                    .collect(),
+                2 + extra,
+            )
         } else if tail.starts_with("mon") {
             (MONTHS[now.month0() as usize].to_string(), 3)
         } else if tail.starts_with("mo") {
@@ -124,22 +139,35 @@ pub(crate) fn expand_pattern(pattern: &str) -> String {
 pub(crate) fn random_alnum(n: usize) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut rng = rand::thread_rng();
-    (0..n).map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char).collect()
+    (0..n)
+        .map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char)
+        .collect()
 }
 
 /// Normalise a directory: expanded pattern, forward slashes, no leading/trailing or duplicate
 /// slashes. Returns "" for the root.
 pub(crate) fn clean_dir(dir: &str) -> String {
-    dir.replace('\\', "/").split('/').filter(|s| !s.is_empty() && *s != ".").collect::<Vec<_>>().join("/")
+    dir.replace('\\', "/")
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// File name for the upload: the original name (without any directory part) or a random one.
 pub(crate) fn file_name(cfg: &Value, req: &FileRequest) -> String {
-    let base = req.file_name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let base = req
+        .file_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
     let base = if base.is_empty() { "file" } else { base };
     if cfg.bool("random_name") {
         match base.rsplit_once('.') {
-            Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => format!("{}.{ext}", random_alnum(16)),
+            Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => {
+                format!("{}.{ext}", random_alnum(16))
+            }
             _ => random_alnum(16),
         }
     } else {
@@ -155,7 +183,10 @@ pub(crate) struct Target {
 
 impl Target {
     pub fn new(cfg: &Value, req: &FileRequest) -> Self {
-        Self { dir: clean_dir(&expand_pattern(&cfg.str("upload_path"))), name: file_name(cfg, req) }
+        Self {
+            dir: clean_dir(&expand_pattern(&cfg.str("upload_path"))),
+            name: file_name(cfg, req),
+        }
     }
     /// "dir/name" (or "name").
     pub fn key(&self) -> String {
@@ -165,7 +196,11 @@ impl Target {
 
 pub(crate) fn join(dir: &str, name: &str) -> String {
     let dir = dir.trim_end_matches('/');
-    if dir.is_empty() { name.trim_start_matches('/').to_string() } else { format!("{dir}/{}", name.trim_start_matches('/')) }
+    if dir.is_empty() {
+        name.trim_start_matches('/').to_string()
+    } else {
+        format!("{dir}/{}", name.trim_start_matches('/'))
+    }
 }
 
 /// Percent-encode everything except RFC 3986 unreserved characters.
@@ -183,7 +218,10 @@ pub(crate) fn uri_encode(s: &str) -> String {
 
 /// Percent-encode every path segment, keeping '/'.
 pub(crate) fn encode_path(path: &str) -> String {
-    path.split('/').map(uri_encode).collect::<Vec<_>>().join("/")
+    path.split('/')
+        .map(uri_encode)
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Build the public URL for `key` from a custom URL setting. Returns `None` when unset.
@@ -203,13 +241,25 @@ pub(crate) fn custom_url(setting: &str, key: &str) -> Option<String> {
                 .replace("{filename}", &uri_encode(name)),
         );
     }
-    let base = if setting.contains("://") { setting } else { format!("https://{setting}") };
-    Some(format!("{}/{}", base.trim_end_matches('/'), encode_path(key)))
+    let base = if setting.contains("://") {
+        setting
+    } else {
+        format!("https://{setting}")
+    };
+    Some(format!(
+        "{}/{}",
+        base.trim_end_matches('/'),
+        encode_path(key)
+    ))
 }
 
 /// URL from an "HTTP home path" plus optional remote directory (FTP, shared folder).
 pub(crate) fn home_url(home: &str, dir: &str, append_dir: bool, name: &str) -> Option<String> {
-    let key = if append_dir { join(dir, name) } else { name.to_string() };
+    let key = if append_dir {
+        join(dir, name)
+    } else {
+        name.to_string()
+    };
     custom_url(home, &key)
 }
 
@@ -221,7 +271,10 @@ mod tests {
     #[test]
     fn pattern_expansion() {
         let t = Utc.with_ymd_and_hms(2024, 3, 7, 9, 5, 2).unwrap();
-        assert_eq!(expand_pattern_at("screens/%y/%mo/%d", &t), "screens/2024/03/07");
+        assert_eq!(
+            expand_pattern_at("screens/%y/%mo/%d", &t),
+            "screens/2024/03/07"
+        );
         assert_eq!(expand_pattern_at("%yy-%mon_%h%mi%s", &t), "24-March_090502");
         assert_eq!(expand_pattern_at("%unix", &t), "1709802302");
         assert_eq!(expand_pattern_at("100%", &t), "100%");
@@ -238,13 +291,22 @@ mod tests {
         assert_eq!(join("a/b", "x.png"), "a/b/x.png");
         assert_eq!(encode_path("a b/c+d.png"), "a%20b/c%2Bd.png");
         assert_eq!(custom_url("", "a.png"), None);
-        assert_eq!(custom_url("cdn.example.com/", "2024/a b.png").unwrap(), "https://cdn.example.com/2024/a%20b.png");
+        assert_eq!(
+            custom_url("cdn.example.com/", "2024/a b.png").unwrap(),
+            "https://cdn.example.com/2024/a%20b.png"
+        );
         assert_eq!(
             custom_url("https://x.io/view?f={filename}&d={dir}", "2024/03/a.png").unwrap(),
             "https://x.io/view?f=a.png&d=2024/03"
         );
-        assert_eq!(home_url("https://example.com/screens/", "2024/03", true, "a.png").unwrap(), "https://example.com/screens/2024/03/a.png");
-        assert_eq!(home_url("https://example.com/screens", "2024/03", false, "a.png").unwrap(), "https://example.com/screens/a.png");
+        assert_eq!(
+            home_url("https://example.com/screens/", "2024/03", true, "a.png").unwrap(),
+            "https://example.com/screens/2024/03/a.png"
+        );
+        assert_eq!(
+            home_url("https://example.com/screens", "2024/03", false, "a.png").unwrap(),
+            "https://example.com/screens/a.png"
+        );
     }
 
     #[test]
@@ -254,6 +316,9 @@ mod tests {
         let n = file_name(&cfg, &req);
         assert!(n.ends_with(".png") && n.len() == 20);
         let cfg = serde_json::json!({});
-        assert_eq!(file_name(&cfg, &FileRequest::new(b"", "dir/shot.png")), "shot.png");
+        assert_eq!(
+            file_name(&cfg, &FileRequest::new(b"", "dir/shot.png")),
+            "shot.png"
+        );
     }
 }

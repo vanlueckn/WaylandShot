@@ -402,7 +402,7 @@ fn context_menu(task: &TaskRef, anchor: &gtk::Widget, x: f64, y: f64) {
     let t = task.borrow();
     let r = t.result.clone();
     let file = t.file_path.clone();
-    let mut add = |label: &str, f: Box<dyn Fn()>| {
+    let add = |label: &str, f: Box<dyn Fn()>| {
         b.append(&item_button(label, &popover, f));
     };
     if !r.url.is_empty() {

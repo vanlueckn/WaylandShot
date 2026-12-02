@@ -1,9 +1,11 @@
 //! FTP, FTPS (explicit TLS, rustls) and SFTP (libssh2).
 
-use super::{clean_dir, expand_pattern, file_name, home_url, join, CATS, PATTERN_HELP};
+use super::{CATS, PATTERN_HELP, clean_dir, expand_pattern, file_name, home_url, join};
 use crate::upload::http::ProgressReader;
-use crate::upload::{Category, Field, FileRequest, Service, SettingsExt, UploadContext, UploadResult};
-use anyhow::{anyhow, bail, Context, Result};
+use crate::upload::{
+    Category, Field, FileRequest, Service, SettingsExt, UploadContext, UploadResult,
+};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use serde_json::Value;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -27,7 +29,9 @@ fn resolve(host: &str, port: u16) -> Result<SocketAddr> {
 
 fn expand_home(path: &str) -> PathBuf {
     match path.strip_prefix("~/") {
-        Some(rest) => dirs::home_dir().map(|h| h.join(rest)).unwrap_or_else(|| PathBuf::from(path)),
+        Some(rest) => dirs::home_dir()
+            .map(|h| h.join(rest))
+            .unwrap_or_else(|| PathBuf::from(path)),
         None => PathBuf::from(path),
     }
 }
@@ -39,10 +43,11 @@ fn remote_dir(cfg: &Value) -> (bool, String) {
 }
 
 fn tls_connector() -> Result<RustlsConnector> {
-    use suppaftp::rustls::crypto::aws_lc_rs;
     use suppaftp::rustls::ClientConfig;
+    use suppaftp::rustls::crypto::aws_lc_rs;
     let provider = Arc::new(aws_lc_rs::default_provider());
-    let verifier = rustls_platform_verifier::Verifier::new(provider.clone()).context("loading system certificates")?;
+    let verifier = rustls_platform_verifier::Verifier::new(provider.clone())
+        .context("loading system certificates")?;
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .dangerous()
@@ -68,8 +73,13 @@ fn ftp_transfer<T: TlsStream>(
         ftp.set_passive_nat_workaround(true);
     }
     let user = cfg.str("user");
-    let user = if user.is_empty() { "anonymous".to_string() } else { user };
-    ftp.login(user.as_str(), cfg.str("password").as_str()).context("FTP login failed")?;
+    let user = if user.is_empty() {
+        "anonymous".to_string()
+    } else {
+        user
+    };
+    ftp.login(user.as_str(), cfg.str("password").as_str())
+        .context("FTP login failed")?;
     ftp.transfer_type(FileType::Binary)?;
     if absolute {
         ftp.cwd("/").context("FTP: cannot change to /")?;
@@ -78,23 +88,31 @@ fn ftp_transfer<T: TlsStream>(
         if cfg.bool("create_dirs") {
             for seg in dir.split('/') {
                 if ftp.cwd(seg).is_err() {
-                    ftp.mkdir(seg).with_context(|| format!("FTP: cannot create directory '{seg}'"))?;
-                    ftp.cwd(seg).with_context(|| format!("FTP: cannot change to '{seg}'"))?;
+                    ftp.mkdir(seg)
+                        .with_context(|| format!("FTP: cannot create directory '{seg}'"))?;
+                    ftp.cwd(seg)
+                        .with_context(|| format!("FTP: cannot change to '{seg}'"))?;
                 }
             }
         } else {
-            ftp.cwd(dir).with_context(|| format!("FTP: cannot change to '{dir}'"))?;
+            ftp.cwd(dir)
+                .with_context(|| format!("FTP: cannot change to '{dir}'"))?;
         }
     }
     let mut reader = ProgressReader::new(req.data.to_vec(), ctx);
-    ftp.put_file(name, &mut reader).context("FTP upload failed")?;
+    ftp.put_file(name, &mut reader)
+        .context("FTP upload failed")?;
     let _ = ftp.quit();
     Ok(())
 }
 
 fn host_key_fingerprint(sess: &ssh2::Session) -> Option<String> {
-    sess.host_key_hash(ssh2::HashType::Sha256)
-        .map(|h| format!("SHA256:{}", base64::engine::general_purpose::STANDARD_NO_PAD.encode(h)))
+    sess.host_key_hash(ssh2::HashType::Sha256).map(|h| {
+        format!(
+            "SHA256:{}",
+            base64::engine::general_purpose::STANDARD_NO_PAD.encode(h)
+        )
+    })
 }
 
 fn sftp_transfer(
@@ -136,26 +154,45 @@ fn sftp_transfer(
         )
         .context("SFTP public key authentication failed")?;
     } else if !cfg.str("password").is_empty() {
-        sess.userauth_password(&user, &cfg.str("password")).context("SFTP password authentication failed")?;
+        sess.userauth_password(&user, &cfg.str("password"))
+            .context("SFTP password authentication failed")?;
     } else {
-        sess.userauth_agent(&user).context("SFTP authentication via ssh-agent failed")?;
+        sess.userauth_agent(&user)
+            .context("SFTP authentication via ssh-agent failed")?;
     }
     if !sess.authenticated() {
         bail!("SFTP authentication failed");
     }
 
     let sftp = sess.sftp().context("starting SFTP subsystem")?;
-    let mut path = if absolute { String::from("/") } else { String::new() };
+    let mut path = if absolute {
+        String::from("/")
+    } else {
+        String::new()
+    };
     if !dir.is_empty() {
         for seg in dir.split('/') {
-            path = if path.is_empty() || path == "/" { format!("{path}{seg}") } else { format!("{path}/{seg}") };
+            path = if path.is_empty() || path == "/" {
+                format!("{path}{seg}")
+            } else {
+                format!("{path}/{seg}")
+            };
             if cfg.bool("create_dirs") && sftp.stat(Path::new(&path)).is_err() {
-                sftp.mkdir(Path::new(&path), 0o755).with_context(|| format!("SFTP: cannot create directory '{path}'"))?;
+                sftp.mkdir(Path::new(&path), 0o755)
+                    .with_context(|| format!("SFTP: cannot create directory '{path}'"))?;
             }
         }
     }
-    let file_path = if path.is_empty() { name.to_string() } else if path == "/" { format!("/{name}") } else { format!("{path}/{name}") };
-    let mut remote = sftp.create(Path::new(&file_path)).with_context(|| format!("SFTP: cannot create '{file_path}'"))?;
+    let file_path = if path.is_empty() {
+        name.to_string()
+    } else if path == "/" {
+        format!("/{name}")
+    } else {
+        format!("{path}/{name}")
+    };
+    let mut remote = sftp
+        .create(Path::new(&file_path))
+        .with_context(|| format!("SFTP: cannot create '{file_path}'"))?;
     let mut reader = ProgressReader::new(req.data.to_vec(), ctx);
     std::io::copy(&mut reader, &mut remote).context("SFTP upload failed")?;
     remote.close().ok();
@@ -163,9 +200,15 @@ fn sftp_transfer(
 }
 
 impl Service for Ftp {
-    fn id(&self) -> &str { "ftp" }
-    fn name(&self) -> &str { "FTP / FTPS / SFTP" }
-    fn categories(&self) -> &[Category] { CATS }
+    fn id(&self) -> &str {
+        "ftp"
+    }
+    fn name(&self) -> &str {
+        "FTP / FTPS / SFTP"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::choice(
@@ -198,7 +241,12 @@ impl Service for Ftp {
     fn is_configured(&self, cfg: &Value) -> bool {
         !cfg.str("host").is_empty()
     }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         let host = cfg.str("host").trim().to_string();
         if host.is_empty() {
             bail!("FTP: host is not set");
@@ -215,19 +263,30 @@ impl Service for Ftp {
         match protocol.as_str() {
             "sftp" => sftp_transfer(cfg, addr, absolute, &dir, &name, req, ctx)?,
             "ftps" => {
-                let ftp = RustlsFtpStream::connect_timeout(addr, TIMEOUT).context("FTP connection failed")?;
-                let ftp = ftp.into_secure(tls_connector()?, &host).context("FTPS: TLS negotiation failed")?;
+                let ftp = RustlsFtpStream::connect_timeout(addr, TIMEOUT)
+                    .context("FTP connection failed")?;
+                let ftp = ftp
+                    .into_secure(tls_connector()?, &host)
+                    .context("FTPS: TLS negotiation failed")?;
                 ftp_transfer(ftp, cfg, absolute, &dir, &name, req, ctx)?
             }
             _ => {
-                let ftp = suppaftp::FtpStream::connect_timeout(addr, TIMEOUT).context("FTP connection failed")?;
+                let ftp = suppaftp::FtpStream::connect_timeout(addr, TIMEOUT)
+                    .context("FTP connection failed")?;
                 ftp_transfer(ftp, cfg, absolute, &dir, &name, req, ctx)?
             }
         }
         let remote = join(&dir, &name);
         match home_url(&cfg.str("http_home"), &dir, cfg.bool("append_dir"), &name) {
-            Some(url) => Ok(UploadResult { response: format!("Uploaded to {remote}"), ..UploadResult::url(url) }),
-            None => Ok(UploadResult { response: format!("Uploaded to {remote}"), is_url_expected: false, ..Default::default() }),
+            Some(url) => Ok(UploadResult {
+                response: format!("Uploaded to {remote}"),
+                ..UploadResult::url(url)
+            }),
+            None => Ok(UploadResult {
+                response: format!("Uploaded to {remote}"),
+                is_url_expected: false,
+                ..Default::default()
+            }),
         }
     }
 }

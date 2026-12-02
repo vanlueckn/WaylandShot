@@ -18,8 +18,12 @@ pub enum IndexFormat {
 }
 
 impl IndexFormat {
-    pub const ALL: [IndexFormat; 4] =
-        [IndexFormat::Text, IndexFormat::Html, IndexFormat::Xml, IndexFormat::Json];
+    pub const ALL: [IndexFormat; 4] = [
+        IndexFormat::Text,
+        IndexFormat::Html,
+        IndexFormat::Xml,
+        IndexFormat::Json,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -76,18 +80,28 @@ struct Node {
 }
 
 fn scan(path: &Path, name: String, depth: usize, s: &IndexSettings) -> Node {
-    let mut node = Node { name, is_dir: true, size: 0, files: 0, children: Vec::new() };
+    let mut node = Node {
+        name,
+        is_dir: true,
+        size: 0,
+        files: 0,
+        children: Vec::new(),
+    };
     if s.max_depth != 0 && depth >= s.max_depth {
         return node;
     }
-    let Ok(rd) = std::fs::read_dir(path) else { return node };
+    let Ok(rd) = std::fs::read_dir(path) else {
+        return node;
+    };
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if s.skip_hidden && name.starts_with('.') {
             continue;
         }
         // Don't follow symlinks (avoids loops); a symlinked folder is listed as an entry.
-        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
         if meta.is_dir() {
             let child = scan(&entry.path(), name, depth + 1, s);
             node.size += child.size;
@@ -130,12 +144,20 @@ pub fn format_size(bytes: u64) -> String {
 fn info(n: &Node, s: &IndexSettings) -> String {
     let mut parts = Vec::new();
     if n.is_dir && s.show_file_counts {
-        parts.push(if n.files == 1 { "1 file".to_string() } else { format!("{} files", n.files) });
+        parts.push(if n.files == 1 {
+            "1 file".to_string()
+        } else {
+            format!("{} files", n.files)
+        });
     }
     if s.show_sizes {
         parts.push(format_size(n.size));
     }
-    if parts.is_empty() { String::new() } else { format!(" ({})", parts.join(", ")) }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", parts.join(", "))
+    }
 }
 
 fn esc_xml(s: &str) -> String {
@@ -166,7 +188,12 @@ fn render_text(n: &Node, prefix: &str, s: &IndexSettings, out: &mut String) {
             info(c, s)
         );
         if c.is_dir {
-            render_text(c, &format!("{prefix}{}", if last { "    " } else { "│   " }), s, out);
+            render_text(
+                c,
+                &format!("{prefix}{}", if last { "    " } else { "│   " }),
+                s,
+                out,
+            );
         }
     }
 }
@@ -231,7 +258,10 @@ fn render_xml(n: &Node, s: &IndexSettings, indent: usize, out: &mut String) {
 fn to_json(n: &Node, s: &IndexSettings) -> serde_json::Value {
     let mut m = serde_json::Map::new();
     m.insert("name".into(), n.name.clone().into());
-    m.insert("type".into(), if n.is_dir { "folder" } else { "file" }.into());
+    m.insert(
+        "type".into(),
+        if n.is_dir { "folder" } else { "file" }.into(),
+    );
     if s.show_sizes {
         m.insert("size".into(), n.size.into());
     }
@@ -315,7 +345,10 @@ impl Ui {
 
     fn settings(&self) -> IndexSettings {
         IndexSettings {
-            format: IndexFormat::ALL.get(self.format.selected() as usize).copied().unwrap_or_default(),
+            format: IndexFormat::ALL
+                .get(self.format.selected() as usize)
+                .copied()
+                .unwrap_or_default(),
             max_depth: self.depth.value().max(0.0) as usize,
             skip_hidden: self.skip_hidden.is_active(),
             show_sizes: self.sizes.is_active(),
@@ -330,7 +363,8 @@ impl Ui {
     }
 
     fn set_folder(self: &Rc<Self>, path: PathBuf) {
-        self.folder_row.set_subtitle(&glib::markup_escape_text(&path.display().to_string()));
+        self.folder_row
+            .set_subtitle(&glib::markup_escape_text(&path.display().to_string()));
         *self.folder.borrow_mut() = Some(path);
         self.run();
     }
@@ -338,15 +372,21 @@ impl Ui {
     fn choose(self: &Rc<Self>) {
         let dialog = gtk::FileDialog::builder().title("Choose folder").build();
         let w = Rc::downgrade(self);
-        dialog.select_folder(self.win.upgrade().as_ref(), None::<&gio::Cancellable>, move |res| {
-            if let (Some(ui), Some(p)) = (w.upgrade(), res.ok().and_then(|f| f.path())) {
-                ui.set_folder(p);
-            }
-        });
+        dialog.select_folder(
+            self.win.upgrade().as_ref(),
+            None::<&gio::Cancellable>,
+            move |res| {
+                if let (Some(ui), Some(p)) = (w.upgrade(), res.ok().and_then(|f| f.path())) {
+                    ui.set_folder(p);
+                }
+            },
+        );
     }
 
     fn run(self: &Rc<Self>) {
-        let Some(folder) = self.folder.borrow().clone() else { return };
+        let Some(folder) = self.folder.borrow().clone() else {
+            return;
+        };
         let settings = self.settings();
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
@@ -381,14 +421,20 @@ impl Ui {
             .initial_name(format!("index.{ext}"))
             .build();
         let w = Rc::downgrade(self);
-        dialog.save(self.win.upgrade().as_ref(), None::<&gio::Cancellable>, move |res| {
-            let Some(ui) = w.upgrade() else { return };
-            let Some(path) = res.ok().and_then(|f| f.path()) else { return };
-            match std::fs::write(&path, text) {
-                Ok(()) => ui.toast(&format!("Saved {}", path.display())),
-                Err(e) => ui.toast(&format!("Save failed: {e}")),
-            }
-        });
+        dialog.save(
+            self.win.upgrade().as_ref(),
+            None::<&gio::Cancellable>,
+            move |res| {
+                let Some(ui) = w.upgrade() else { return };
+                let Some(path) = res.ok().and_then(|f| f.path()) else {
+                    return;
+                };
+                match std::fs::write(&path, text) {
+                    Ok(()) => ui.toast(&format!("Saved {}", path.display())),
+                    Err(e) => ui.toast(&format!("Save failed: {e}")),
+                }
+            },
+        );
     }
 }
 
@@ -399,7 +445,10 @@ fn keep_alive<T: 'static>(win: &impl IsA<gtk::Widget>, value: T) {
 }
 
 fn icon_button(icon: &str, label: &str) -> gtk::Button {
-    let content = adw::ButtonContent::builder().icon_name(icon).label(label).build();
+    let content = adw::ButtonContent::builder()
+        .icon_name(icon)
+        .label(label)
+        .build();
     gtk::Button::builder().child(&content).build()
 }
 
@@ -425,7 +474,10 @@ pub fn open_indexer(app: &adw::Application, folder: Option<PathBuf>) {
         .subtitle("Choose a folder")
         .subtitle_selectable(true)
         .build();
-    let choose = gtk::Button::builder().label("Choose…").valign(gtk::Align::Center).build();
+    let choose = gtk::Button::builder()
+        .label("Choose…")
+        .valign(gtk::Align::Center)
+        .build();
     folder_row.add_suffix(&choose);
     let labels: Vec<&str> = IndexFormat::ALL.iter().map(|f| f.label()).collect();
     let format = adw::ComboRow::builder()
@@ -438,12 +490,22 @@ pub fn open_indexer(app: &adw::Application, folder: Option<PathBuf>) {
         .adjustment(&gtk::Adjustment::new(0.0, 0.0, 100.0, 1.0, 5.0, 0.0))
         .build();
     let d = IndexSettings::default();
-    let skip_hidden = adw::SwitchRow::builder().title("Skip hidden files").active(d.skip_hidden).build();
-    let sizes = adw::SwitchRow::builder().title("Show sizes").active(d.show_sizes).build();
-    let counts =
-        adw::SwitchRow::builder().title("Show file counts").active(d.show_file_counts).build();
-    let folders_first =
-        adw::SwitchRow::builder().title("Folders first").active(d.folders_first).build();
+    let skip_hidden = adw::SwitchRow::builder()
+        .title("Skip hidden files")
+        .active(d.skip_hidden)
+        .build();
+    let sizes = adw::SwitchRow::builder()
+        .title("Show sizes")
+        .active(d.show_sizes)
+        .build();
+    let counts = adw::SwitchRow::builder()
+        .title("Show file counts")
+        .active(d.show_file_counts)
+        .build();
+    let folders_first = adw::SwitchRow::builder()
+        .title("Folders first")
+        .active(d.folders_first)
+        .build();
     let group = adw::PreferencesGroup::new();
     group.add(&folder_row);
     group.add(&format);
@@ -467,7 +529,11 @@ pub fn open_indexer(app: &adw::Application, folder: Option<PathBuf>) {
         .left_margin(8)
         .right_margin(8)
         .build();
-    let out_scroll = gtk::ScrolledWindow::builder().child(&tv).hexpand(true).vexpand(true).build();
+    let out_scroll = gtk::ScrolledWindow::builder()
+        .child(&tv)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
     let frame = gtk::Frame::new(None);
     frame.set_child(Some(&out_scroll));
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -611,23 +677,35 @@ mod tests {
         s.show_file_counts = false;
         s.skip_hidden = false;
         let text = index(&dir, &s);
-        assert_eq!(text, format!("{name}/\n├── .hidden/\n├── sub/\n├── a&<.txt\n└── b.txt\n"));
+        assert_eq!(
+            text,
+            format!("{name}/\n├── .hidden/\n├── sub/\n├── a&<.txt\n└── b.txt\n")
+        );
 
-        let s = IndexSettings { format: IndexFormat::Json, ..Default::default() };
+        let s = IndexSettings {
+            format: IndexFormat::Json,
+            ..Default::default()
+        };
         let v: serde_json::Value = serde_json::from_str(&index(&dir, &s)).unwrap();
         assert_eq!(v["files"], 4);
         assert_eq!(v["size"], 2054);
         assert_eq!(v["children"][0]["name"], "sub");
         assert_eq!(v["children"][0]["children"][0]["children"][0]["name"], "d");
 
-        let s = IndexSettings { format: IndexFormat::Xml, ..Default::default() };
+        let s = IndexSettings {
+            format: IndexFormat::Xml,
+            ..Default::default()
+        };
         let xml = index(&dir, &s);
         assert!(xml.starts_with("<?xml"));
         assert!(xml.contains("<file name=\"a&amp;&lt;.txt\" size=\"1\" />"));
         assert!(xml.contains("<folder name=\"deep\" size=\"0\" files=\"1\">"));
         assert!(xml.trim_end().ends_with("</folder>"));
 
-        let s = IndexSettings { format: IndexFormat::Html, ..Default::default() };
+        let s = IndexSettings {
+            format: IndexFormat::Html,
+            ..Default::default()
+        };
         let html = index(&dir, &s);
         assert!(html.contains("<span class=\"name\">a&amp;&lt;.txt</span>"));
         assert!(html.contains("<li class=\"folder\"><span class=\"name\">sub/</span>"));

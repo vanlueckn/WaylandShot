@@ -19,21 +19,42 @@ pub(super) fn with_suffix(name: &str, suffix: &str) -> String {
     }
 }
 
-fn upload_once(token: &str, folder: &str, name: &str, req: &FileRequest, ctx: &UploadContext) -> Result<(u16, String)> {
+fn upload_once(
+    token: &str,
+    folder: &str,
+    name: &str,
+    req: &FileRequest,
+    ctx: &UploadContext,
+) -> Result<(u16, String)> {
     // "attributes" must precede the file part.
     let attrs = json!({ "name": name, "parent": { "id": folder } });
-    let file = FileRequest { data: req.data, file_name: name, mime: req.mime.clone() };
-    let form = multipart::Form::new().text("attributes", attrs.to_string()).part("file", http::file_part(&file, ctx)?);
+    let file = FileRequest {
+        data: req.data,
+        file_name: name,
+        mime: req.mime.clone(),
+    };
+    let form = multipart::Form::new()
+        .text("attributes", attrs.to_string())
+        .part("file", http::file_part(&file, ctx)?);
     let (status, text, _) = send_raw(
-        http::client().post("https://upload.box.com/api/2.0/files/content").bearer_auth(token).multipart(form),
+        http::client()
+            .post("https://upload.box.com/api/2.0/files/content")
+            .bearer_auth(token)
+            .multipart(form),
     )?;
     Ok((status, text))
 }
 
 impl Service for BoxCom {
-    fn id(&self) -> &str { "box" }
-    fn name(&self) -> &str { "Box" }
-    fn categories(&self) -> &[Category] { CATS }
+    fn id(&self) -> &str {
+        "box"
+    }
+    fn name(&self) -> &str {
+        "Box"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
     fn fields(&self) -> Vec<Field> {
         let mut f = oauth_fields(
             "Create a \"Custom App\" with \"User Authentication (OAuth 2.0)\" at app.box.com/developers/console. \
@@ -42,14 +63,23 @@ impl Service for BoxCom {
             DEFAULT_PORT as i64,
             "Box only accepts the exact redirect URI registered in the developer console: http://127.0.0.1:<port>/",
         );
-        f.push(Field::text("folder_id", "Folder ID", "0").help("0 = root folder; otherwise the number from app.box.com/folder/<ID>"));
-        f.push(Field::bool("create_shared_link", "Create shared link (open access)", true));
+        f.push(
+            Field::text("folder_id", "Folder ID", "0")
+                .help("0 = root folder; otherwise the number from app.box.com/folder/<ID>"),
+        );
+        f.push(Field::bool(
+            "create_shared_link",
+            "Create shared link (open access)",
+            true,
+        ));
         f.push(Field::bool("direct_link", "Use direct download link", false).help(
             "Box only provides direct download links for paid accounts; falls back to the normal shared link",
         ));
         f
     }
-    fn is_configured(&self, cfg: &Value) -> bool { !cfg.str("access_token").is_empty() }
+    fn is_configured(&self, cfg: &Value) -> bool {
+        !cfg.str("access_token").is_empty()
+    }
     fn action(&self, cfg: &mut Value, action: &str) -> Result<String> {
         let ep = OAuthEndpoints {
             auth_url: "https://account.box.com/api/oauth2/authorize",
@@ -61,7 +91,12 @@ impl Service for BoxCom {
         };
         oauth_action(cfg, action, &ep)
     }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         let token = oauth::access_token(cfg, TOKEN_URL)?;
         let mut folder = cfg.str("folder_id").trim().to_string();
         if folder.is_empty() {
@@ -70,7 +105,10 @@ impl Service for BoxCom {
         let (mut status, mut text) = upload_once(&token, &folder, req.file_name, req, ctx)?;
         if status == 409 {
             // Name already used in that folder: retry once with a unique suffix.
-            let name = with_suffix(req.file_name, &chrono::Local::now().format("%Y%m%d%H%M%S%3f").to_string());
+            let name = with_suffix(
+                req.file_name,
+                &chrono::Local::now().format("%Y%m%d%H%M%S%3f").to_string(),
+            );
             (status, text) = upload_once(&token, &folder, &name, req, ctx)?;
         }
         if !(200..300).contains(&status) {
@@ -91,8 +129,13 @@ impl Service for BoxCom {
                 .json(&json!({ "shared_link": { "access": "open" } })),
         )
         .context("creating shared link")?;
-        let page = json_str(&shared, "shared_link.url").context("no shared_link.url in response")?;
-        let url = if cfg.bool("direct_link") { json_str(&shared, "shared_link.download_url").unwrap_or(page) } else { page };
+        let page =
+            json_str(&shared, "shared_link.url").context("no shared_link.url in response")?;
+        let url = if cfg.bool("direct_link") {
+            json_str(&shared, "shared_link.download_url").unwrap_or(page)
+        } else {
+            page
+        };
         let mut r = UploadResult::url(url);
         r.response = text;
         Ok(r)

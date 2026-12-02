@@ -204,10 +204,6 @@ impl Recording {
         Ok(rec)
     }
 
-    pub fn is_running(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
-    }
-
     /// Stop the recorder gracefully (SIGINT so the container is finalised) and wait for it.
     /// Returns the final file, or None when aborted.
     pub async fn stop(mut self, abort: bool) -> Result<Option<PathBuf>> {

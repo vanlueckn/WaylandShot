@@ -8,9 +8,15 @@ use reqwest::blocking::multipart;
 pub struct PutIo;
 
 impl Service for PutIo {
-    fn id(&self) -> &str { "putio" }
-    fn name(&self) -> &str { "Put.io" }
-    fn categories(&self) -> &[Category] { CATS }
+    fn id(&self) -> &str {
+        "putio"
+    }
+    fn name(&self) -> &str {
+        "Put.io"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::password("access_token", "OAuth token").help(
@@ -20,8 +26,15 @@ impl Service for PutIo {
             Field::bool("download_link", "Return download URL instead of file page", false),
         ]
     }
-    fn is_configured(&self, cfg: &Value) -> bool { !cfg.str("access_token").is_empty() }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn is_configured(&self, cfg: &Value) -> bool {
+        !cfg.str("access_token").is_empty()
+    }
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         let token = cfg.str("access_token");
         if token.is_empty() {
             bail!("Enter your put.io OAuth token first");
@@ -42,12 +55,20 @@ impl Service for PutIo {
                 .multipart(form),
         )?;
         if json_str(&v, "status").as_deref().is_some_and(|s| s != "OK") {
-            bail!("put.io error: {}", json_str(&v, "error_message").unwrap_or_else(|| v.to_string()));
+            bail!(
+                "put.io error: {}",
+                json_str(&v, "error_message").unwrap_or_else(|| v.to_string())
+            );
         }
         let Some(id) = json_str(&v, "file.id") else {
             // .torrent uploads become transfers instead of files.
             if let Some(t) = json_str(&v, "transfer.id") {
-                return Ok(UploadResult { url: "https://app.put.io/transfers".into(), response: format!("transfer {t}: {v}"), is_url_expected: true, ..Default::default() });
+                return Ok(UploadResult {
+                    url: "https://app.put.io/transfers".into(),
+                    response: format!("transfer {t}: {v}"),
+                    is_url_expected: true,
+                    ..Default::default()
+                });
             }
             bail!("No file id in put.io response: {v}");
         };

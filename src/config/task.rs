@@ -95,14 +95,6 @@ pub enum ImageFormat {
 }
 
 impl ImageFormat {
-    pub const ALL: &'static [ImageFormat] = &[
-        ImageFormat::Png,
-        ImageFormat::Jpeg,
-        ImageFormat::Webp,
-        ImageFormat::Bmp,
-        ImageFormat::Gif,
-        ImageFormat::Tiff,
-    ];
     pub fn extension(self) -> &'static str {
         match self {
             Self::Png => "png",
@@ -122,17 +114,6 @@ impl ImageFormat {
             Self::Gif => "image/gif",
             Self::Tiff => "image/tiff",
         }
-    }
-    pub fn from_extension(ext: &str) -> Option<Self> {
-        Some(match ext.to_ascii_lowercase().as_str() {
-            "png" => Self::Png,
-            "jpg" | "jpeg" => Self::Jpeg,
-            "webp" => Self::Webp,
-            "bmp" => Self::Bmp,
-            "gif" => Self::Gif,
-            "tif" | "tiff" => Self::Tiff,
-            _ => return None,
-        })
     }
 }
 

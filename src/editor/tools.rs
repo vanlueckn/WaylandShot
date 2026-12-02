@@ -82,7 +82,11 @@ impl Tool {
 
     pub fn from_shortcut(c: char) -> Option<Tool> {
         let c = c.to_ascii_lowercase();
-        Tool::TOOLBAR.iter().flatten().copied().find(|t| t.shortcut() == Some(c))
+        Tool::TOOLBAR
+            .iter()
+            .flatten()
+            .copied()
+            .find(|t| t.shortcut() == Some(c))
     }
 
     pub fn tooltip(self) -> String {
@@ -212,7 +216,9 @@ impl EditorConfig {
     }
 
     pub fn style(&mut self, kind: ShapeKind) -> &mut Style {
-        self.styles.entry(kind).or_insert_with(|| Style::default_for(kind))
+        self.styles
+            .entry(kind)
+            .or_insert_with(|| Style::default_for(kind))
     }
 }
 
@@ -229,7 +235,8 @@ pub fn draw_icon(cr: &Context, tool: Tool) {
     };
     let text = |cr: &Context, s: &str, size: f64, bold: bool| {
         let layout = pangocairo::functions::create_layout(cr);
-        let mut fd = gtk::pango::FontDescription::from_string(if bold { "Sans Bold" } else { "Sans" });
+        let mut fd =
+            gtk::pango::FontDescription::from_string(if bold { "Sans Bold" } else { "Sans" });
         fd.set_absolute_size(size * gtk::pango::SCALE as f64);
         layout.set_font_description(Some(&fd));
         layout.set_text(s);
@@ -374,7 +381,16 @@ pub fn draw_icon(cr: &Context, tool: Tool) {
                 stroke(cr);
             }
             ShapeKind::Pixelate => {
-                for (x, y) in [(1.0, 1.0), (8.0, 1.0), (4.5, 4.5), (11.5, 4.5), (1.0, 8.0), (8.0, 8.0), (4.5, 11.5), (11.5, 11.5)] {
+                for (x, y) in [
+                    (1.0, 1.0),
+                    (8.0, 1.0),
+                    (4.5, 4.5),
+                    (11.5, 4.5),
+                    (1.0, 8.0),
+                    (8.0, 8.0),
+                    (4.5, 11.5),
+                    (11.5, 11.5),
+                ] {
                     cr.rectangle(x, y, 3.5, 3.5);
                 }
                 fill(cr);
@@ -432,7 +448,10 @@ mod tests {
                 assert_eq!(Tool::from_shortcut(c.to_ascii_uppercase()), Some(t));
             }
         }
-        assert_eq!(Tool::from_shortcut('r'), Some(Tool::Draw(ShapeKind::Rectangle)));
+        assert_eq!(
+            Tool::from_shortcut('r'),
+            Some(Tool::Draw(ShapeKind::Rectangle))
+        );
         assert_eq!(Tool::from_shortcut('c'), Some(Tool::Crop));
     }
 

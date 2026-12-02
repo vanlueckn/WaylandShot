@@ -42,9 +42,14 @@ fn ascii_json(v: &Value) -> String {
 
 /// Rewrite a shared link for the requested mode: "page" (dl=0), "direct" (dl=1), "raw" (raw=1).
 pub(super) fn link_for_mode(link: &str, mode: &str) -> String {
-    let Ok(mut url) = url::Url::parse(link) else { return link.to_string() };
-    let pairs: Vec<(String, String)> =
-        url.query_pairs().filter(|(k, _)| k != "dl" && k != "raw").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    let Ok(mut url) = url::Url::parse(link) else {
+        return link.to_string();
+    };
+    let pairs: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(k, _)| k != "dl" && k != "raw")
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
     {
         let mut q = url.query_pairs_mut();
         q.clear();
@@ -72,23 +77,36 @@ fn upload(token: &str, path: &str, req: &FileRequest, ctx: &UploadContext) -> Re
     let commit = json!({ "path": path, "mode": "add", "autorename": true, "mute": false });
     let total = req.data.len() as u64;
     if req.data.len() <= SESSION_THRESHOLD {
-        let text = http::send_text(content_post(token, "files/upload", &commit).body(http::body(req.data, ctx)))?;
+        let text = http::send_text(
+            content_post(token, "files/upload", &commit).body(http::body(req.data, ctx)),
+        )?;
         return parse_json(&text);
     }
     // Upload session: start with the first chunk, append the rest, finish with commit.
     let first = &req.data[..SESSION_CHUNK];
     let v = http::send_json(
-        content_post(token, "files/upload_session/start", &json!({ "close": false }))
-            .body(chunk_body(first, 0, total, ctx)),
+        content_post(
+            token,
+            "files/upload_session/start",
+            &json!({ "close": false }),
+        )
+        .body(chunk_body(first, 0, total, ctx)),
     )?;
-    let session_id = json_str(&v, "session_id").context("no session_id from upload_session/start")?;
+    let session_id =
+        json_str(&v, "session_id").context("no session_id from upload_session/start")?;
     let mut offset = first.len();
     while req.data.len() - offset > SESSION_CHUNK {
         check_cancel(ctx)?;
         let chunk = &req.data[offset..offset + SESSION_CHUNK];
-        let arg = json!({ "cursor": { "session_id": session_id, "offset": offset }, "close": false });
+        let arg =
+            json!({ "cursor": { "session_id": session_id, "offset": offset }, "close": false });
         http::send_text(
-            content_post(token, "files/upload_session/append_v2", &arg).body(chunk_body(chunk, offset as u64, total, ctx)),
+            content_post(token, "files/upload_session/append_v2", &arg).body(chunk_body(
+                chunk,
+                offset as u64,
+                total,
+                ctx,
+            )),
         )?;
         offset += chunk.len();
     }
@@ -96,7 +114,12 @@ fn upload(token: &str, path: &str, req: &FileRequest, ctx: &UploadContext) -> Re
     let rest = &req.data[offset..];
     let arg = json!({ "cursor": { "session_id": session_id, "offset": offset }, "commit": commit });
     let text = http::send_text(
-        content_post(token, "files/upload_session/finish", &arg).body(chunk_body(rest, offset as u64, total, ctx)),
+        content_post(token, "files/upload_session/finish", &arg).body(chunk_body(
+            rest,
+            offset as u64,
+            total,
+            ctx,
+        )),
     )?;
     parse_json(&text)
 }
@@ -126,13 +149,22 @@ fn shared_link(token: &str, path: &str) -> Result<String> {
         )?;
         return json_str(&v, "links.0.url").context("shared link exists but could not be listed");
     }
-    bail!("Creating shared link failed: HTTP {status}: {}", http::truncate(&text, 500))
+    bail!(
+        "Creating shared link failed: HTTP {status}: {}",
+        http::truncate(&text, 500)
+    )
 }
 
 impl Service for Dropbox {
-    fn id(&self) -> &str { "dropbox" }
-    fn name(&self) -> &str { "Dropbox" }
-    fn categories(&self) -> &[Category] { CATS }
+    fn id(&self) -> &str {
+        "dropbox"
+    }
+    fn name(&self) -> &str {
+        "Dropbox"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
     fn fields(&self) -> Vec<Field> {
         let mut f = oauth_fields(
             "Create an app at dropbox.com/developers/apps (Scoped access, App folder or Full Dropbox) with the \
@@ -145,28 +177,47 @@ impl Service for Dropbox {
         f.push(Field::text("upload_path", "Upload path", "/WaylandShot/%y/%mo").help(
             "Folder in your Dropbox. Supports %y, %mo, %d, %h, %mi, %s and other name pattern tokens",
         ));
-        f.push(Field::bool("create_shared_link", "Create shared link", true));
+        f.push(Field::bool(
+            "create_shared_link",
+            "Create shared link",
+            true,
+        ));
         f.push(Field::choice(
             "link_type",
             "Link type",
-            vec![("page", "Preview page (dl=0)"), ("direct", "Direct download (dl=1)"), ("raw", "Raw file (raw=1)")],
+            vec![
+                ("page", "Preview page (dl=0)"),
+                ("direct", "Direct download (dl=1)"),
+                ("raw", "Raw file (raw=1)"),
+            ],
             "page",
         ));
         f
     }
-    fn is_configured(&self, cfg: &Value) -> bool { !cfg.str("access_token").is_empty() }
+    fn is_configured(&self, cfg: &Value) -> bool {
+        !cfg.str("access_token").is_empty()
+    }
     fn action(&self, cfg: &mut Value, action: &str) -> Result<String> {
         let ep = endpoints(cfg);
         oauth_action(cfg, action, &ep)
     }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         let token = oauth::access_token(cfg, TOKEN_URL)?;
         let folder = expand_pattern(&cfg.str("upload_path"));
         let path = format!("/{}", join_path(&[&folder, req.file_name]));
         let meta = upload(&token, &path, req, ctx)?;
         let stored = json_str(&meta, "path_display").unwrap_or(path);
         if !cfg.bool("create_shared_link") {
-            return Ok(UploadResult { url: String::new(), response: meta.to_string(), ..Default::default() });
+            return Ok(UploadResult {
+                url: String::new(),
+                response: meta.to_string(),
+                ..Default::default()
+            });
         }
         let link = shared_link(&token, &stored)?;
         let mut r = UploadResult::url(link_for_mode(&link, &cfg.str("link_type")));
@@ -182,8 +233,14 @@ mod tests {
     #[test]
     fn link_modes() {
         let l = "https://www.dropbox.com/scl/fi/abc/shot.png?rlkey=xyz&dl=0";
-        assert_eq!(link_for_mode(l, "direct"), "https://www.dropbox.com/scl/fi/abc/shot.png?rlkey=xyz&dl=1");
-        assert_eq!(link_for_mode(l, "raw"), "https://www.dropbox.com/scl/fi/abc/shot.png?rlkey=xyz&raw=1");
+        assert_eq!(
+            link_for_mode(l, "direct"),
+            "https://www.dropbox.com/scl/fi/abc/shot.png?rlkey=xyz&dl=1"
+        );
+        assert_eq!(
+            link_for_mode(l, "raw"),
+            "https://www.dropbox.com/scl/fi/abc/shot.png?rlkey=xyz&raw=1"
+        );
         assert_eq!(link_for_mode(l, "page"), l);
     }
 

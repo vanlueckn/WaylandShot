@@ -287,14 +287,14 @@ pub async fn process_image(
             Err(e) => return fail(&task, &settings, e.context("saving screenshot")),
         }
     }
-    if ac.save_image_to_file_with_dialog {
-        if let Some(p) = crate::ui::dialogs::save_file_dialog(&a, &file_name).await {
-            let d = data.clone();
-            let p2 = p.clone();
-            match blocking(move || std::fs::write(&p2, &d)).await {
-                Ok(()) => file_path = Some(p),
-                Err(e) => notify::error("Save failed", &e.to_string()),
-            }
+    if ac.save_image_to_file_with_dialog
+        && let Some(p) = crate::ui::dialogs::save_file_dialog(&a, &file_name).await
+    {
+        let d = data.clone();
+        let p2 = p.clone();
+        match blocking(move || std::fs::write(&p2, &d)).await {
+            Ok(()) => file_path = Some(p),
+            Err(e) => notify::error("Save failed", &e.to_string()),
         }
     }
     if ac.save_thumbnail_to_file {
@@ -320,26 +320,26 @@ pub async fn process_image(
     update(&task, |t| t.file_path = file_path.clone());
 
     let mut data = data;
-    if ac.perform_actions {
-        if let Some(p) = &file_path {
-            let actions = settings.actions.clone();
-            let p2 = p.clone();
-            match blocking(move || run_actions(&actions, &p2)).await {
-                Ok(Some(new_path)) => {
-                    file_path = Some(new_path.clone());
-                    if let Ok(d) = std::fs::read(&new_path) {
-                        data = d;
-                    }
+    if ac.perform_actions
+        && let Some(p) = &file_path
+    {
+        let actions = settings.actions.clone();
+        let p2 = p.clone();
+        match blocking(move || run_actions(&actions, &p2)).await {
+            Ok(Some(new_path)) => {
+                file_path = Some(new_path.clone());
+                if let Ok(d) = std::fs::read(&new_path) {
+                    data = d;
                 }
-                Ok(None) => {
-                    if let Ok(d) = std::fs::read(p) {
-                        data = d;
-                    }
-                }
-                Err(e) => notify::error("Action failed", &e.to_string()),
             }
-            update(&task, |t| t.file_path = file_path.clone());
+            Ok(None) => {
+                if let Ok(d) = std::fs::read(p) {
+                    data = d;
+                }
+            }
+            Err(e) => notify::error("Action failed", &e.to_string()),
         }
+        update(&task, |t| t.file_path = file_path.clone());
     }
     if let Some(p) = &file_path {
         if ac.copy_file_to_clipboard {
@@ -386,10 +386,10 @@ pub async fn process_image(
         match result {
             Ok(result) => {
                 after_upload(&task, &settings, result, file_path.clone()).await;
-                if ac.delete_file {
-                    if let Some(p) = &file_path {
-                        let _ = std::fs::remove_file(p);
-                    }
+                if ac.delete_file
+                    && let Some(p) = &file_path
+                {
+                    let _ = std::fs::remove_file(p);
                 }
             }
             Err(e) => fail(&task, &settings, e),
@@ -645,12 +645,11 @@ async fn upload_with_task(
     if !r.url.is_empty()
         && settings.upload.url_regex_replace
         && !settings.upload.url_regex_pattern.is_empty()
+        && let Ok(re) = regex::Regex::new(&settings.upload.url_regex_pattern)
     {
-        if let Ok(re) = regex::Regex::new(&settings.upload.url_regex_pattern) {
-            r.url = re
-                .replace_all(&r.url, settings.upload.url_regex_replacement.as_str())
-                .into_owned();
-        }
+        r.url = re
+            .replace_all(&r.url, settings.upload.url_regex_replacement.as_str())
+            .into_owned();
     }
     let host = host_name(&used, &a.config.borrow().uploaders);
     update(task, |t| t.host = host);
@@ -844,12 +843,12 @@ pub async fn upload_file(path: PathBuf, settings: TaskSettings) {
         Ok(d) => d,
         Err(e) => return fail(&task, &settings, anyhow!("reading {}: {e}", path.display())),
     };
-    if category == Category::Image {
-        if let Ok(img) = image::load_from_memory(&data) {
-            update(&task, |t| {
-                t.thumbnail = Some(crate::imgutil::thumbnail(&img.to_rgba8(), 256, 256))
-            });
-        }
+    if category == Category::Image
+        && let Ok(img) = image::load_from_memory(&data)
+    {
+        update(&task, |t| {
+            t.thumbnail = Some(crate::imgutil::thumbnail(&img.to_rgba8(), 256, 256))
+        });
     }
     let upload_name = if settings.upload.file_upload_use_name_pattern {
         let ext = path

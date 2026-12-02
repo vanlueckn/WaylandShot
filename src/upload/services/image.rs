@@ -2,17 +2,33 @@
 
 use crate::upload::http::{self, json_str};
 use crate::upload::oauth::{self, OAuthEndpoints};
-use crate::upload::{Category, Field, FileRequest, Service, SettingsExt, UploadContext, UploadResult};
-use anyhow::{anyhow, bail, Context, Result};
+use crate::upload::{
+    Category, Field, FileRequest, Service, SettingsExt, UploadContext, UploadResult,
+};
+use anyhow::{Context, Result, anyhow, bail};
 use reqwest::blocking::multipart::Form;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const IMAGE: &[Category] = &[Category::Image];
 
 /// Result with the direct link or the page link as main URL, depending on `direct_link`.
-fn image_result(cfg: &Value, direct: Option<String>, page: Option<String>, thumb: Option<String>, delete: Option<String>, response: String) -> Result<UploadResult> {
-    let (first, second) = if cfg.bool("direct_link") { (direct, page) } else { (page, direct) };
-    let url = first.or(second).filter(|u| !u.is_empty()).ok_or_else(|| anyhow!("No URL in response: {}", http::truncate(&response, 300)))?;
+fn image_result(
+    cfg: &Value,
+    direct: Option<String>,
+    page: Option<String>,
+    thumb: Option<String>,
+    delete: Option<String>,
+    response: String,
+) -> Result<UploadResult> {
+    let (first, second) = if cfg.bool("direct_link") {
+        (direct, page)
+    } else {
+        (page, direct)
+    };
+    let url = first
+        .or(second)
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| anyhow!("No URL in response: {}", http::truncate(&response, 300)))?;
     Ok(UploadResult {
         url,
         thumbnail_url: thumb.unwrap_or_default(),
@@ -24,7 +40,8 @@ fn image_result(cfg: &Value, direct: Option<String>, page: Option<String>, thumb
 }
 
 fn parse_json(text: &str) -> Result<Value> {
-    serde_json::from_str(text).with_context(|| format!("invalid JSON response: {}", http::truncate(text, 300)))
+    serde_json::from_str(text)
+        .with_context(|| format!("invalid JSON response: {}", http::truncate(text, 300)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -37,17 +54,38 @@ struct Imgur;
 
 /// Build the result from an Imgur `/3/image` response (`data.link`, `data.id`, `data.deletehash`).
 fn imgur_result(cfg: &Value, v: &Value, response: String) -> Result<UploadResult> {
-    let id = json_str(v, "data.id").ok_or_else(|| anyhow!("Imgur: {}", json_str(v, "data.error.message").or_else(|| json_str(v, "data.error")).unwrap_or(response.clone())))?;
+    let id = json_str(v, "data.id").ok_or_else(|| {
+        anyhow!(
+            "Imgur: {}",
+            json_str(v, "data.error.message")
+                .or_else(|| json_str(v, "data.error"))
+                .unwrap_or(response.clone())
+        )
+    })?;
     let thumb_type = cfg.str("thumbnail_type");
-    let thumb = (!thumb_type.is_empty()).then(|| format!("https://i.imgur.com/{id}{thumb_type}.jpg"));
+    let thumb =
+        (!thumb_type.is_empty()).then(|| format!("https://i.imgur.com/{id}{thumb_type}.jpg"));
     let delete = json_str(v, "data.deletehash").map(|h| format!("https://imgur.com/delete/{h}"));
-    image_result(cfg, json_str(v, "data.link"), Some(format!("https://imgur.com/{id}")), thumb, delete, response)
+    image_result(
+        cfg,
+        json_str(v, "data.link"),
+        Some(format!("https://imgur.com/{id}")),
+        thumb,
+        delete,
+        response,
+    )
 }
 
 impl Service for Imgur {
-    fn id(&self) -> &str { "imgur" }
-    fn name(&self) -> &str { "Imgur" }
-    fn categories(&self) -> &[Category] { &[Category::Image, Category::File] }
+    fn id(&self) -> &str {
+        "imgur"
+    }
+    fn name(&self) -> &str {
+        "Imgur"
+    }
+    fn categories(&self) -> &[Category] {
+        &[Category::Image, Category::File]
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::choice("account_type", "Account", vec![("anonymous", "Anonymous"), ("user", "User account (OAuth)")], "anonymous"),
@@ -74,34 +112,59 @@ impl Service for Imgur {
         ]
     }
     fn is_configured(&self, cfg: &Value) -> bool {
-        !cfg.str("client_id").is_empty() && (cfg.str("account_type") != "user" || !cfg.str("access_token").is_empty())
+        !cfg.str("client_id").is_empty()
+            && (cfg.str("account_type") != "user" || !cfg.str("access_token").is_empty())
     }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         let auth = if cfg.str("account_type") == "user" {
             format!("Bearer {}", oauth::access_token(cfg, IMGUR_TOKEN_URL)?)
         } else {
             let id = cfg.str("client_id");
-            if id.is_empty() { bail!("Imgur client ID is not set"); }
+            if id.is_empty() {
+                bail!("Imgur client ID is not set");
+            }
             format!("Client-ID {id}")
         };
-        let field = if req.mime.starts_with("video/") { "video" } else { "image" };
-        let mut form = Form::new().text("type", "file").text("name", req.file_name.to_string()).part(field, http::file_part(req, ctx)?);
+        let field = if req.mime.starts_with("video/") {
+            "video"
+        } else {
+            "image"
+        };
+        let mut form = Form::new()
+            .text("type", "file")
+            .text("name", req.file_name.to_string())
+            .part(field, http::file_part(req, ctx)?);
         let album = cfg.str("album_id");
-        if !album.is_empty() { form = form.text("album", album); }
-        let text = http::send_text(http::client().post("https://api.imgur.com/3/image").header("Authorization", auth).multipart(form))?;
+        if !album.is_empty() {
+            form = form.text("album", album);
+        }
+        let text = http::send_text(
+            http::client()
+                .post("https://api.imgur.com/3/image")
+                .header("Authorization", auth)
+                .multipart(form),
+        )?;
         imgur_result(cfg, &parse_json(&text)?, text)
     }
     fn action(&self, cfg: &mut Value, action: &str) -> Result<String> {
         match action {
             "authorize" => {
-                oauth::authorize(cfg, &OAuthEndpoints {
-                    auth_url: "https://api.imgur.com/oauth2/authorize",
-                    token_url: IMGUR_TOKEN_URL,
-                    scope: "",
-                    extra_auth_params: &[],
-                    use_pkce: false,
-                    fixed_port: Some(IMGUR_REDIRECT_PORT),
-                })?;
+                oauth::authorize(
+                    cfg,
+                    &OAuthEndpoints {
+                        auth_url: "https://api.imgur.com/oauth2/authorize",
+                        token_url: IMGUR_TOKEN_URL,
+                        scope: "",
+                        extra_auth_params: &[],
+                        use_pkce: false,
+                        fixed_port: Some(IMGUR_REDIRECT_PORT),
+                    },
+                )?;
                 cfg.set("account_type", "user");
                 Ok("Logged in to Imgur".into())
             }
@@ -115,9 +178,15 @@ impl Service for Imgur {
 
 struct Chevereto;
 impl Service for Chevereto {
-    fn id(&self) -> &str { "chevereto" }
-    fn name(&self) -> &str { "Chevereto" }
-    fn categories(&self) -> &[Category] { IMAGE }
+    fn id(&self) -> &str {
+        "chevereto"
+    }
+    fn name(&self) -> &str {
+        "Chevereto"
+    }
+    fn categories(&self) -> &[Category] {
+        IMAGE
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::text("host", "Website URL", "https://example.com").help("Base URL of the Chevereto installation; the API key is in Dashboard → Settings → API"),
@@ -125,14 +194,35 @@ impl Service for Chevereto {
             Field::bool("direct_link", "Use direct link", true),
         ]
     }
-    fn is_configured(&self, cfg: &Value) -> bool { !cfg.str("host").is_empty() && !cfg.str("api_key").is_empty() }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn is_configured(&self, cfg: &Value) -> bool {
+        !cfg.str("host").is_empty() && !cfg.str("api_key").is_empty()
+    }
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         let api = format!("{}/api/1/upload", cfg.str("host").trim_end_matches('/'));
         let form = Form::new().part("source", http::file_part(req, ctx)?);
-        let text = http::send_text(http::client().post(api).query(&[("key", cfg.str("api_key").as_str()), ("format", "json")]).multipart(form))?;
+        let text = http::send_text(
+            http::client()
+                .post(api)
+                .query(&[("key", cfg.str("api_key").as_str()), ("format", "json")])
+                .multipart(form),
+        )?;
         let v = parse_json(&text)?;
-        if let Some(err) = json_str(&v, "error.message") { bail!("Chevereto: {err}"); }
-        image_result(cfg, json_str(&v, "image.url"), json_str(&v, "image.url_viewer"), json_str(&v, "image.thumb.url"), json_str(&v, "image.delete_url"), text)
+        if let Some(err) = json_str(&v, "error.message") {
+            bail!("Chevereto: {err}");
+        }
+        image_result(
+            cfg,
+            json_str(&v, "image.url"),
+            json_str(&v, "image.url_viewer"),
+            json_str(&v, "image.thumb.url"),
+            json_str(&v, "image.delete_url"),
+            text,
+        )
     }
 }
 
@@ -141,25 +231,50 @@ impl Service for Chevereto {
 
 struct Vgyme;
 impl Service for Vgyme {
-    fn id(&self) -> &str { "vgyme" }
-    fn name(&self) -> &str { "vgy.me" }
-    fn categories(&self) -> &[Category] { IMAGE }
+    fn id(&self) -> &str {
+        "vgyme"
+    }
+    fn name(&self) -> &str {
+        "vgy.me"
+    }
+    fn categories(&self) -> &[Category] {
+        IMAGE
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
-            Field::password("userkey", "User key").help("Optional; find it at https://vgy.me/account/details to upload into your account"),
+            Field::password("userkey", "User key").help(
+                "Optional; find it at https://vgy.me/account/details to upload into your account",
+            ),
             Field::bool("direct_link", "Use direct link", true),
         ]
     }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         let mut form = Form::new().part("file", http::file_part(req, ctx)?);
         let key = cfg.str("userkey");
-        if !key.is_empty() { form = form.text("userkey", key); }
+        if !key.is_empty() {
+            form = form.text("userkey", key);
+        }
         let text = http::send_text(http::client().post("https://vgy.me/upload").multipart(form))?;
         let v = parse_json(&text)?;
         if v.get("error").and_then(Value::as_bool) == Some(true) {
-            bail!("vgy.me: {}", v.get("messages").map(Value::to_string).unwrap_or(text));
+            bail!(
+                "vgy.me: {}",
+                v.get("messages").map(Value::to_string).unwrap_or(text)
+            );
         }
-        image_result(cfg, json_str(&v, "image"), json_str(&v, "url"), None, json_str(&v, "delete"), text)
+        image_result(
+            cfg,
+            json_str(&v, "image"),
+            json_str(&v, "url"),
+            None,
+            json_str(&v, "delete"),
+            text,
+        )
     }
 }
 
@@ -168,26 +283,60 @@ impl Service for Vgyme {
 
 struct ImgBb;
 impl Service for ImgBb {
-    fn id(&self) -> &str { "imgbb" }
-    fn name(&self) -> &str { "ImgBB" }
-    fn categories(&self) -> &[Category] { IMAGE }
+    fn id(&self) -> &str {
+        "imgbb"
+    }
+    fn name(&self) -> &str {
+        "ImgBB"
+    }
+    fn categories(&self) -> &[Category] {
+        IMAGE
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::password("api_key", "API key").help("Get one at https://api.imgbb.com/"),
-            Field::number("expiration", "Auto-delete after (seconds, 0 = never)", 0).help("60 – 15552000 seconds"),
+            Field::number("expiration", "Auto-delete after (seconds, 0 = never)", 0)
+                .help("60 – 15552000 seconds"),
             Field::bool("direct_link", "Use direct link", true),
         ]
     }
-    fn is_configured(&self, cfg: &Value) -> bool { !cfg.str("api_key").is_empty() }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn is_configured(&self, cfg: &Value) -> bool {
+        !cfg.str("api_key").is_empty()
+    }
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         let mut query = vec![("key", cfg.str("api_key"))];
         let exp = cfg.int("expiration");
-        if exp > 0 { query.push(("expiration", exp.clamp(60, 15_552_000).to_string())); }
-        let name = req.file_name.rsplit_once('.').map_or(req.file_name, |(n, _)| n).to_string();
-        let form = Form::new().text("name", name).part("image", http::file_part(req, ctx)?);
-        let text = http::send_text(http::client().post("https://api.imgbb.com/1/upload").query(&query).multipart(form))?;
+        if exp > 0 {
+            query.push(("expiration", exp.clamp(60, 15_552_000).to_string()));
+        }
+        let name = req
+            .file_name
+            .rsplit_once('.')
+            .map_or(req.file_name, |(n, _)| n)
+            .to_string();
+        let form = Form::new()
+            .text("name", name)
+            .part("image", http::file_part(req, ctx)?);
+        let text = http::send_text(
+            http::client()
+                .post("https://api.imgbb.com/1/upload")
+                .query(&query)
+                .multipart(form),
+        )?;
         let v = parse_json(&text)?;
-        image_result(cfg, json_str(&v, "data.url"), json_str(&v, "data.url_viewer"), json_str(&v, "data.thumb.url"), json_str(&v, "data.delete_url"), text)
+        image_result(
+            cfg,
+            json_str(&v, "data.url"),
+            json_str(&v, "data.url_viewer"),
+            json_str(&v, "data.thumb.url"),
+            json_str(&v, "data.delete_url"),
+            text,
+        )
     }
 }
 
@@ -199,9 +348,15 @@ const PHOTOS_API: &str = "https://photoslibrary.googleapis.com/v1";
 
 struct GooglePhotos;
 impl Service for GooglePhotos {
-    fn id(&self) -> &str { "googlephotos" }
-    fn name(&self) -> &str { "Google Photos" }
-    fn categories(&self) -> &[Category] { IMAGE }
+    fn id(&self) -> &str {
+        "googlephotos"
+    }
+    fn name(&self) -> &str {
+        "Google Photos"
+    }
+    fn categories(&self) -> &[Category] {
+        IMAGE
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::text("client_id", "Client ID", "").help(
@@ -214,8 +369,15 @@ impl Service for GooglePhotos {
             Field::action("create_album", "Create album and use it"),
         ]
     }
-    fn is_configured(&self, cfg: &Value) -> bool { !cfg.str("access_token").is_empty() }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn is_configured(&self, cfg: &Value) -> bool {
+        !cfg.str("access_token").is_empty()
+    }
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         let token = oauth::access_token(cfg, GOOGLE_TOKEN_URL)?;
         let upload_token = http::send_text(
             http::client()
@@ -228,30 +390,57 @@ impl Service for GooglePhotos {
         )?;
         let mut body = json!({ "newMediaItems": [{ "simpleMediaItem": { "fileName": req.file_name, "uploadToken": upload_token.trim() } }] });
         let album = cfg.str("album_id");
-        if !album.is_empty() { body["albumId"] = json!(album); }
-        let text = http::send_text(http::client().post(format!("{PHOTOS_API}/mediaItems:batchCreate")).bearer_auth(&token).json(&body))?;
+        if !album.is_empty() {
+            body["albumId"] = json!(album);
+        }
+        let text = http::send_text(
+            http::client()
+                .post(format!("{PHOTOS_API}/mediaItems:batchCreate"))
+                .bearer_auth(&token)
+                .json(&body),
+        )?;
         let v = parse_json(&text)?;
         let item = &v["newMediaItemResults"][0];
-        let url = json_str(item, "mediaItem.productUrl")
-            .ok_or_else(|| anyhow!("Google Photos: {}", json_str(item, "status.message").unwrap_or_else(|| text.clone())))?;
-        Ok(UploadResult { url, response: text, is_url_expected: true, ..Default::default() })
+        let url = json_str(item, "mediaItem.productUrl").ok_or_else(|| {
+            anyhow!(
+                "Google Photos: {}",
+                json_str(item, "status.message").unwrap_or_else(|| text.clone())
+            )
+        })?;
+        Ok(UploadResult {
+            url,
+            response: text,
+            is_url_expected: true,
+            ..Default::default()
+        })
     }
     fn action(&self, cfg: &mut Value, action: &str) -> Result<String> {
         match action {
-            "authorize" => oauth::authorize(cfg, &OAuthEndpoints {
-                auth_url: "https://accounts.google.com/o/oauth2/v2/auth",
-                token_url: GOOGLE_TOKEN_URL,
-                scope: "https://www.googleapis.com/auth/photoslibrary.appendonly",
-                extra_auth_params: &[("access_type", "offline"), ("prompt", "consent")],
-                use_pkce: true,
-                fixed_port: None,
-            }),
+            "authorize" => oauth::authorize(
+                cfg,
+                &OAuthEndpoints {
+                    auth_url: "https://accounts.google.com/o/oauth2/v2/auth",
+                    token_url: GOOGLE_TOKEN_URL,
+                    scope: "https://www.googleapis.com/auth/photoslibrary.appendonly",
+                    extra_auth_params: &[("access_type", "offline"), ("prompt", "consent")],
+                    use_pkce: true,
+                    fixed_port: None,
+                },
+            ),
             "create_album" => {
                 let token = oauth::access_token(cfg, GOOGLE_TOKEN_URL)?;
                 let mut title = cfg.str("album_name");
-                if title.is_empty() { title = "WaylandShot".into(); }
-                let v = http::send_json(http::client().post(format!("{PHOTOS_API}/albums")).bearer_auth(token).json(&json!({ "album": { "title": title } })))?;
-                let id = json_str(&v, "id").ok_or_else(|| anyhow!("No album ID in response: {v}"))?;
+                if title.is_empty() {
+                    title = "WaylandShot".into();
+                }
+                let v = http::send_json(
+                    http::client()
+                        .post(format!("{PHOTOS_API}/albums"))
+                        .bearer_auth(token)
+                        .json(&json!({ "album": { "title": title } })),
+                )?;
+                let id =
+                    json_str(&v, "id").ok_or_else(|| anyhow!("No album ID in response: {v}"))?;
                 cfg.set("album_id", id.clone());
                 Ok(format!("Created album \"{title}\" ({id})"))
             }
@@ -291,27 +480,56 @@ mod oauth1 {
 
     /// Signature base string (§3.4.1); `url` must not contain a query (pass those in `params`).
     pub fn base_string(method: &str, url: &str, params: &[(String, String)]) -> String {
-        let mut enc: Vec<(String, String)> = params.iter().map(|(k, v)| (encode(k), encode(v))).collect();
+        let mut enc: Vec<(String, String)> =
+            params.iter().map(|(k, v)| (encode(k), encode(v))).collect();
         enc.sort();
-        let joined = enc.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&");
-        format!("{}&{}&{}", method.to_ascii_uppercase(), encode(url), encode(&joined))
+        let joined = enc
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        format!(
+            "{}&{}&{}",
+            method.to_ascii_uppercase(),
+            encode(url),
+            encode(&joined)
+        )
     }
 
     pub fn hmac_sha1(base: &str, consumer_secret: &str, token_secret: &str) -> String {
         let key = format!("{}&{}", encode(consumer_secret), encode(token_secret));
-        let mut mac = Hmac::<sha1::Sha1>::new_from_slice(key.as_bytes()).expect("HMAC accepts any key length");
+        let mut mac = Hmac::<sha1::Sha1>::new_from_slice(key.as_bytes())
+            .expect("HMAC accepts any key length");
         mac.update(base.as_bytes());
         base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
     }
 
     impl Credentials<'_> {
         /// Return `params` plus all `oauth_*` protocol parameters including the signature.
-        pub fn sign(&self, method: &str, url: &str, params: Vec<(String, String)>) -> Vec<(String, String)> {
+        pub fn sign(
+            &self,
+            method: &str,
+            url: &str,
+            params: Vec<(String, String)>,
+        ) -> Vec<(String, String)> {
             let nonce = Alphanumeric.sample_string(&mut rand::thread_rng(), 32);
-            self.sign_with(method, url, params, &nonce, &chrono::Utc::now().timestamp().to_string())
+            self.sign_with(
+                method,
+                url,
+                params,
+                &nonce,
+                &chrono::Utc::now().timestamp().to_string(),
+            )
         }
 
-        pub fn sign_with(&self, method: &str, url: &str, mut params: Vec<(String, String)>, nonce: &str, timestamp: &str) -> Vec<(String, String)> {
+        pub fn sign_with(
+            &self,
+            method: &str,
+            url: &str,
+            mut params: Vec<(String, String)>,
+            nonce: &str,
+            timestamp: &str,
+        ) -> Vec<(String, String)> {
             let mut add = |k: &str, v: &str| params.push((k.to_string(), v.to_string()));
             add("oauth_consumer_key", self.consumer_key);
             add("oauth_nonce", nonce);
@@ -320,7 +538,11 @@ mod oauth1 {
             if !self.token.is_empty() {
                 add("oauth_token", self.token);
             }
-            let sig = hmac_sha1(&base_string(method, url, &params), self.consumer_secret, self.token_secret);
+            let sig = hmac_sha1(
+                &base_string(method, url, &params),
+                self.consumer_secret,
+                self.token_secret,
+            );
             params.push(("oauth_signature".into(), sig));
             params
         }
@@ -331,7 +553,9 @@ const FLICKR_OAUTH: &str = "https://www.flickr.com/services/oauth";
 const FLICKR_REST: &str = "https://api.flickr.com/services/rest";
 
 fn parse_form(text: &str) -> std::collections::HashMap<String, String> {
-    url::form_urlencoded::parse(text.trim().as_bytes()).into_owned().collect()
+    url::form_urlencoded::parse(text.trim().as_bytes())
+        .into_owned()
+        .collect()
 }
 
 /// Extract the photo ID from Flickr's XML upload response.
@@ -349,7 +573,12 @@ fn flickr_photo_id(xml: &str) -> Result<String> {
 
 /// (page URL, direct URL, thumbnail URL) from a `flickr.photos.getInfo` JSON response.
 fn flickr_urls(v: &Value) -> Result<(String, String, String)> {
-    let p = v.get("photo").ok_or_else(|| anyhow!("Flickr: {}", json_str(v, "message").unwrap_or_else(|| v.to_string())))?;
+    let p = v.get("photo").ok_or_else(|| {
+        anyhow!(
+            "Flickr: {}",
+            json_str(v, "message").unwrap_or_else(|| v.to_string())
+        )
+    })?;
     let get = |k: &str| json_str(p, k).unwrap_or_default();
     let (id, server, secret) = (get("id"), get("server"), get("secret"));
     let base = format!("https://live.staticflickr.com/{server}/{id}");
@@ -361,26 +590,44 @@ fn flickr_urls(v: &Value) -> Result<(String, String, String)> {
         .as_array()
         .and_then(|a| a.iter().find(|u| u["type"] == "photopage"))
         .and_then(|u| json_str(u, "_content"))
-        .unwrap_or_else(|| format!("https://www.flickr.com/photos/{}/{id}", json_str(p, "owner.nsid").unwrap_or_default()));
+        .unwrap_or_else(|| {
+            format!(
+                "https://www.flickr.com/photos/{}/{id}",
+                json_str(p, "owner.nsid").unwrap_or_default()
+            )
+        });
     Ok((page, direct, format!("{base}_{secret}_m.jpg")))
 }
 
 struct Flickr;
 impl Flickr {
     fn creds(keys: &[String; 4]) -> oauth1::Credentials<'_> {
-        oauth1::Credentials { consumer_key: &keys[0], consumer_secret: &keys[1], token: &keys[2], token_secret: &keys[3] }
+        oauth1::Credentials {
+            consumer_key: &keys[0],
+            consumer_secret: &keys[1],
+            token: &keys[2],
+            token_secret: &keys[3],
+        }
     }
     fn keys(cfg: &Value, token: &str, secret: &str) -> Result<[String; 4]> {
         let (key, sec) = (cfg.str("api_key"), cfg.str("api_secret"));
-        if key.is_empty() || sec.is_empty() { bail!("Enter the Flickr API key and secret first"); }
+        if key.is_empty() || sec.is_empty() {
+            bail!("Enter the Flickr API key and secret first");
+        }
         Ok([key, sec, cfg.str(token), cfg.str(secret)])
     }
 }
 
 impl Service for Flickr {
-    fn id(&self) -> &str { "flickr" }
-    fn name(&self) -> &str { "Flickr" }
-    fn categories(&self) -> &[Category] { IMAGE }
+    fn id(&self) -> &str {
+        "flickr"
+    }
+    fn name(&self) -> &str {
+        "Flickr"
+    }
+    fn categories(&self) -> &[Category] {
+        IMAGE
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::text("api_key", "API key", "").help("Create an app at https://www.flickr.com/services/apps/create/ (desktop application)"),
@@ -395,9 +642,18 @@ impl Service for Flickr {
             Field::bool("direct_link", "Use direct link", false),
         ]
     }
-    fn is_configured(&self, cfg: &Value) -> bool { !cfg.str("oauth_token").is_empty() }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
-        if cfg.str("oauth_token").is_empty() { bail!("Not logged in to Flickr"); }
+    fn is_configured(&self, cfg: &Value) -> bool {
+        !cfg.str("oauth_token").is_empty()
+    }
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
+        if cfg.str("oauth_token").is_empty() {
+            bail!("Not logged in to Flickr");
+        }
         let keys = Flickr::keys(cfg, "oauth_token", "oauth_token_secret")?;
         let creds = Flickr::creds(&keys);
         let flag = |k: &str| if cfg.bool(k) { "1" } else { "0" }.to_string();
@@ -406,37 +662,78 @@ impl Service for Flickr {
             ("is_public".into(), flag("is_public")),
             ("is_friend".into(), flag("is_friend")),
             ("is_family".into(), flag("is_family")),
-            ("hidden".into(), if cfg.bool("hidden") { "2" } else { "1" }.into()),
+            (
+                "hidden".into(),
+                if cfg.bool("hidden") { "2" } else { "1" }.into(),
+            ),
         ];
         let upload_url = "https://up.flickr.com/services/upload/";
         // The photo itself is not part of the signature; all other arguments are.
-        let form = creds.sign("POST", upload_url, params).into_iter().fold(Form::new(), |f, (k, v)| f.text(k, v));
-        let xml = http::send_text(http::client().post(upload_url).multipart(form.part("photo", http::file_part(req, ctx)?)))?;
+        let form = creds
+            .sign("POST", upload_url, params)
+            .into_iter()
+            .fold(Form::new(), |f, (k, v)| f.text(k, v));
+        let xml = http::send_text(
+            http::client()
+                .post(upload_url)
+                .multipart(form.part("photo", http::file_part(req, ctx)?)),
+        )?;
         let photo_id = flickr_photo_id(&xml)?;
 
         let query = creds.sign(
             "GET",
             FLICKR_REST,
-            [("method", "flickr.photos.getInfo"), ("photo_id", &photo_id), ("format", "json"), ("nojsoncallback", "1")]
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
+            [
+                ("method", "flickr.photos.getInfo"),
+                ("photo_id", &photo_id),
+                ("format", "json"),
+                ("nojsoncallback", "1"),
+            ]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
         );
         let text = http::send_text(http::client().get(FLICKR_REST).query(&query))?;
         let (page, direct, thumb) = flickr_urls(&parse_json(&text)?)?;
-        image_result(cfg, Some(direct), Some(page), Some(thumb), None, format!("{xml}\n{text}"))
+        image_result(
+            cfg,
+            Some(direct),
+            Some(page),
+            Some(thumb),
+            None,
+            format!("{xml}\n{text}"),
+        )
     }
     fn action(&self, cfg: &mut Value, action: &str) -> Result<String> {
         match action {
             "login" => {
                 let keys = Flickr::keys(cfg, "", "")?;
-                let params = Flickr::creds(&keys).sign("GET", &format!("{FLICKR_OAUTH}/request_token"), vec![("oauth_callback".into(), "oob".into())]);
-                let resp = parse_form(&http::send_text(http::client().get(format!("{FLICKR_OAUTH}/request_token")).query(&params))?);
-                let token = resp.get("oauth_token").ok_or_else(|| anyhow!("Flickr did not return a request token: {resp:?}"))?;
+                let params = Flickr::creds(&keys).sign(
+                    "GET",
+                    &format!("{FLICKR_OAUTH}/request_token"),
+                    vec![("oauth_callback".into(), "oob".into())],
+                );
+                let resp = parse_form(&http::send_text(
+                    http::client()
+                        .get(format!("{FLICKR_OAUTH}/request_token"))
+                        .query(&params),
+                )?);
+                let token = resp
+                    .get("oauth_token")
+                    .ok_or_else(|| anyhow!("Flickr did not return a request token: {resp:?}"))?;
                 cfg.set("request_token", token.clone());
-                cfg.set("request_token_secret", resp.get("oauth_token_secret").cloned().unwrap_or_default());
-                oauth::open_browser(&format!("{FLICKR_OAUTH}/authorize?oauth_token={}&perms=write", oauth1::encode(token)));
-                Ok("Allow access in the browser, then paste the code and click \"Complete login\"".into())
+                cfg.set(
+                    "request_token_secret",
+                    resp.get("oauth_token_secret").cloned().unwrap_or_default(),
+                );
+                oauth::open_browser(&format!(
+                    "{FLICKR_OAUTH}/authorize?oauth_token={}&perms=write",
+                    oauth1::encode(token)
+                ));
+                Ok(
+                    "Allow access in the browser, then paste the code and click \"Complete login\""
+                        .into(),
+                )
             }
             "complete_login" => {
                 let verifier = cfg.str("verifier").trim().to_string();
@@ -445,9 +742,15 @@ impl Service for Flickr {
                 }
                 let keys = Flickr::keys(cfg, "request_token", "request_token_secret")?;
                 let url = format!("{FLICKR_OAUTH}/access_token");
-                let params = Flickr::creds(&keys).sign("GET", &url, vec![("oauth_verifier".into(), verifier)]);
+                let params = Flickr::creds(&keys).sign(
+                    "GET",
+                    &url,
+                    vec![("oauth_verifier".into(), verifier)],
+                );
                 let resp = parse_form(&http::send_text(http::client().get(&url).query(&params))?);
-                let token = resp.get("oauth_token").ok_or_else(|| anyhow!("Flickr login failed: {resp:?}"))?;
+                let token = resp
+                    .get("oauth_token")
+                    .ok_or_else(|| anyhow!("Flickr login failed: {resp:?}"))?;
                 cfg.set("oauth_token", token.clone());
                 for k in ["oauth_token_secret", "user_nsid", "username"] {
                     cfg.set(k, resp.get(k).cloned().unwrap_or_default());
@@ -463,7 +766,14 @@ impl Service for Flickr {
 }
 
 pub fn services() -> Vec<Box<dyn Service>> {
-    vec![Box::new(Imgur), Box::new(Chevereto), Box::new(Vgyme), Box::new(Flickr), Box::new(GooglePhotos), Box::new(ImgBb)]
+    vec![
+        Box::new(Imgur),
+        Box::new(Chevereto),
+        Box::new(Vgyme),
+        Box::new(Flickr),
+        Box::new(GooglePhotos),
+        Box::new(ImgBb),
+    ]
 }
 
 #[cfg(test)]
@@ -471,7 +781,9 @@ mod tests {
     use super::*;
 
     fn pairs(p: &[(&str, &str)]) -> Vec<(String, String)> {
-        p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        p.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
@@ -517,7 +829,10 @@ mod tests {
 
     #[test]
     fn oauth1_encode() {
-        assert_eq!(oauth1::encode("Ladies + Gentlemen"), "Ladies%20%2B%20Gentlemen");
+        assert_eq!(
+            oauth1::encode("Ladies + Gentlemen"),
+            "Ladies%20%2B%20Gentlemen"
+        );
         assert_eq!(oauth1::encode("a-._~Z9"), "a-._~Z9");
         assert_eq!(oauth1::encode("ä"), "%C3%A4");
     }
@@ -527,7 +842,12 @@ mod tests {
         let ok = "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n<rsp stat=\"ok\">\n<photoid>1234</photoid>\n</rsp>";
         assert_eq!(flickr_photo_id(ok).unwrap(), "1234");
         let fail = "<rsp stat=\"fail\"><err code=\"98\" msg=\"Invalid auth token\" /></rsp>";
-        assert!(flickr_photo_id(fail).unwrap_err().to_string().contains("Invalid auth token"));
+        assert!(
+            flickr_photo_id(fail)
+                .unwrap_err()
+                .to_string()
+                .contains("Invalid auth token")
+        );
     }
 
     #[test]
@@ -553,7 +873,10 @@ mod tests {
         assert_eq!(r.thumbnail_url, "https://i.imgur.com/AbCm.jpg");
         assert_eq!(r.deletion_url, "https://imgur.com/delete/xyz");
         cfg.set("direct_link", false);
-        assert_eq!(imgur_result(&cfg, &v, String::new()).unwrap().url, "https://imgur.com/AbC");
+        assert_eq!(
+            imgur_result(&cfg, &v, String::new()).unwrap().url,
+            "https://imgur.com/AbC"
+        );
         let err = json!({"data": {"error": "Bad request"}, "success": false});
         assert!(imgur_result(&cfg, &err, String::new()).is_err());
     }

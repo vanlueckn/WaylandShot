@@ -48,7 +48,12 @@ impl Rect {
     }
     /// Normalized rectangle spanned by two corners.
     pub fn from_points(a: Point, b: Point) -> Self {
-        Rect::new(a.x.min(b.x), a.y.min(b.y), (a.x - b.x).abs(), (a.y - b.y).abs())
+        Rect::new(
+            a.x.min(b.x),
+            a.y.min(b.y),
+            (a.x - b.x).abs(),
+            (a.y - b.y).abs(),
+        )
     }
     pub fn right(&self) -> f64 {
         self.x + self.w
@@ -74,7 +79,12 @@ impl Rect {
     pub fn union(&self, o: &Rect) -> Rect {
         let x = self.x.min(o.x);
         let y = self.y.min(o.y);
-        Rect::new(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
+        Rect::new(
+            x,
+            y,
+            self.right().max(o.right()) - x,
+            self.bottom().max(o.bottom()) - y,
+        )
     }
     pub fn intersect(&self, o: &Rect) -> Option<Rect> {
         let x = self.x.max(o.x);
@@ -128,7 +138,11 @@ impl Rect {
         if keep_aspect && h.is_corner() && self.w > 0.0 && self.h > 0.0 {
             let aspect = self.w / self.h;
             let (w, hgt) = ((r - l).abs(), (b - t).abs());
-            let (nw, nh) = if w / aspect > hgt { (w, w / aspect) } else { (hgt * aspect, hgt) };
+            let (nw, nh) = if w / aspect > hgt {
+                (w, w / aspect)
+            } else {
+                (hgt * aspect, hgt)
+            };
             // Anchor at the opposite corner.
             let anchor = self.handle_pos(h.opposite());
             let sx = if p.x >= anchor.x { 1.0 } else { -1.0 };
@@ -244,7 +258,12 @@ impl Color {
         gtk::gdk::RGBA::new(self.r as f32, self.g as f32, self.b as f32, self.a as f32)
     }
     pub fn from_gdk(c: &gtk::gdk::RGBA) -> Self {
-        Self::rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64)
+        Self::rgba(
+            c.red() as f64,
+            c.green() as f64,
+            c.blue() as f64,
+            c.alpha() as f64,
+        )
     }
     pub fn from_rgba8(p: [u8; 4]) -> Self {
         Self::rgba(
@@ -707,7 +726,8 @@ impl Shape {
             Handle::Tail => self.tail = p,
             _ => {
                 let ob = orig.bounds();
-                let keep = keep_aspect || matches!(self.kind, ShapeKind::Sticker | ShapeKind::Cursor);
+                let keep =
+                    keep_aspect || matches!(self.kind, ShapeKind::Sticker | ShapeKind::Cursor);
                 let nb = ob.resized(h, p, keep);
                 match self.kind {
                     ShapeKind::Freehand => {
@@ -740,7 +760,11 @@ impl Shape {
             }
             ShapeKind::Step => self.start = p,
             ShapeKind::Line | ShapeKind::Arrow => {
-                self.end = if constrain { snap_angle(self.start, p) } else { p };
+                self.end = if constrain {
+                    snap_angle(self.start, p)
+                } else {
+                    p
+                };
             }
             _ => {
                 let mut e = p;
@@ -839,7 +863,11 @@ impl Shape {
             return;
         };
         let saved = std::mem::take(&mut self.text);
-        self.text = if saved.is_empty() { "Text".into() } else { saved.clone() };
+        self.text = if saved.is_empty() {
+            "Text".into()
+        } else {
+            saved.clone()
+        };
         let layout = self.text_layout(&cr, None);
         self.text = saved;
         let (w, h) = layout.pixel_size();
@@ -872,11 +900,18 @@ impl Shape {
         const BLUR: u32 = 4;
         let off = (self.style.border_size * 0.5).clamp(2.0, 4.0);
         let canvas = Rect::new(-off - 20.0, -off - 20.0, cw + 40.0, ch + 40.0);
-        let Some(b) = self.paint_bounds().inflate(BLUR as f64 * 2.0).intersect(&canvas) else {
+        let Some(b) = self
+            .paint_bounds()
+            .inflate(BLUR as f64 * 2.0)
+            .intersect(&canvas)
+        else {
             return;
         };
         let (bx, by) = (b.x.floor(), b.y.floor());
-        let (bw, bh) = ((b.right().ceil() - bx) as i32, (b.bottom().ceil() - by) as i32);
+        let (bw, bh) = (
+            (b.right().ceil() - bx) as i32,
+            (b.bottom().ceil() - by) as i32,
+        );
         let Ok(mut tmp) = ImageSurface::create(Format::ARgb32, bw.max(1), bh.max(1)) else {
             return;
         };
@@ -888,7 +923,14 @@ impl Shape {
         tmp.flush();
         let stride = tmp.stride();
         if let Ok(mut data) = tmp.data() {
-            render::blur(&mut data, bw, bh, stride, Rect::new(0.0, 0.0, bw as f64, bh as f64), BLUR);
+            render::blur(
+                &mut data,
+                bw,
+                bh,
+                stride,
+                Rect::new(0.0, 0.0, bw as f64, bh as f64),
+                BLUR,
+            );
         }
         tmp.mark_dirty();
         let _ = cr.save();
@@ -1041,8 +1083,16 @@ impl Shape {
                     (12.4, 12.2),
                 ];
                 let start = Point::new(
-                    if self.end.x < self.start.x { self.end.x } else { self.start.x },
-                    if self.end.y < self.start.y { self.end.y } else { self.start.y },
+                    if self.end.x < self.start.x {
+                        self.end.x
+                    } else {
+                        self.start.x
+                    },
+                    if self.end.y < self.start.y {
+                        self.end.y
+                    } else {
+                        self.start.y
+                    },
                 );
                 let sc = r.h / 20.0;
                 cr.translate(start.x, start.y);
@@ -1081,19 +1131,20 @@ impl Shape {
                 let _ = cr.fill();
             }
             ShapeKind::Image => {
-                if let Some(img) = &self.image {
-                    if r.w > 0.0 && r.h > 0.0 {
-                        let surf = img.bgra.clone().into_surface();
-                        let _ = cr.save();
-                        rounded_rect(cr, r, s.corner_radius);
-                        cr.clip();
-                        cr.translate(r.x, r.y);
-                        cr.scale(r.w / surf.width() as f64, r.h / surf.height() as f64);
-                        let _ = cr.set_source_surface(&surf, 0.0, 0.0);
-                        cr.source().set_filter(cairo::Filter::Good);
-                        let _ = cr.paint();
-                        let _ = cr.restore();
-                    }
+                if let Some(img) = &self.image
+                    && r.w > 0.0
+                    && r.h > 0.0
+                {
+                    let surf = img.bgra.clone().into_surface();
+                    let _ = cr.save();
+                    rounded_rect(cr, r, s.corner_radius);
+                    cr.clip();
+                    cr.translate(r.x, r.y);
+                    cr.scale(r.w / surf.width() as f64, r.h / surf.height() as f64);
+                    let _ = cr.set_source_surface(&surf, 0.0, 0.0);
+                    cr.source().set_filter(cairo::Filter::Good);
+                    let _ = cr.paint();
+                    let _ = cr.restore();
                 }
                 rounded_rect(cr, r, s.corner_radius);
                 self.fill_stroke(cr, false);
@@ -1139,15 +1190,25 @@ impl Shape {
         let both = s.arrow_head == ArrowHead::FilledBoth;
         // Shorten the shaft so its round cap doesn't poke through a filled head.
         let inset = if filled { head * 0.8 } else { 0.0 };
-        let sa = if both { a.add(Point::new(dir.x * inset, dir.y * inset)) } else { a };
+        let sa = if both {
+            a.add(Point::new(dir.x * inset, dir.y * inset))
+        } else {
+            a
+        };
         let sb = b.sub(Point::new(dir.x * inset, dir.y * inset));
         cr.move_to(sa.x, sa.y);
         cr.line_to(sb.x, sb.y);
         let _ = cr.stroke();
         let draw_head = |tip: Point, d: Point| {
             let base = Point::new(tip.x - d.x * head, tip.y - d.y * head);
-            let l = Point::new(base.x + normal.x * width / 2.0 * 1.2, base.y + normal.y * width / 2.0 * 1.2);
-            let r = Point::new(base.x - normal.x * width / 2.0 * 1.2, base.y - normal.y * width / 2.0 * 1.2);
+            let l = Point::new(
+                base.x + normal.x * width / 2.0 * 1.2,
+                base.y + normal.y * width / 2.0 * 1.2,
+            );
+            let r = Point::new(
+                base.x - normal.x * width / 2.0 * 1.2,
+                base.y - normal.y * width / 2.0 * 1.2,
+            );
             if filled {
                 cr.move_to(tip.x, tip.y);
                 cr.line_to(l.x, l.y);
@@ -1291,8 +1352,14 @@ fn smooth_polyline(cr: &Context, pts: &[Point]) {
         let (c, n) = (w[0], w[1]);
         let mid = Point::new((c.x + n.x) / 2.0, (c.y + n.y) / 2.0);
         // Quadratic (cur → c → mid) expressed as cubic.
-        let c1 = Point::new(cur.x + 2.0 / 3.0 * (c.x - cur.x), cur.y + 2.0 / 3.0 * (c.y - cur.y));
-        let c2 = Point::new(mid.x + 2.0 / 3.0 * (c.x - mid.x), mid.y + 2.0 / 3.0 * (c.y - mid.y));
+        let c1 = Point::new(
+            cur.x + 2.0 / 3.0 * (c.x - cur.x),
+            cur.y + 2.0 / 3.0 * (c.y - cur.y),
+        );
+        let c2 = Point::new(
+            mid.x + 2.0 / 3.0 * (c.x - mid.x),
+            mid.y + 2.0 / 3.0 * (c.y - mid.y),
+        );
         cr.curve_to(c1.x, c1.y, c2.x, c2.y, mid.x, mid.y);
         cur = mid;
     }
@@ -1346,12 +1413,20 @@ pub fn demo_shapes(w: f64, h: f64) -> Vec<Shape> {
     b.fit_text();
     v.push(b);
     for i in 0..3 {
-        v.push(mk(ShapeKind::Step, p(600.0 + i as f64 * 60.0, 360.0), p(0.0, 0.0)));
+        v.push(mk(
+            ShapeKind::Step,
+            p(600.0 + i as f64 * 60.0, 360.0),
+            p(0.0, 0.0),
+        ));
     }
     let mut st = mk(ShapeKind::Sticker, p(820.0, 330.0), p(884.0, 394.0));
     st.text = "👍".into();
     v.push(st);
-    v.push(mk(ShapeKind::Cursor, p(920.0, 340.0), p(920.0 + 17.4, 368.0)));
+    v.push(mk(
+        ShapeKind::Cursor,
+        p(920.0, 340.0),
+        p(920.0 + 17.4, 368.0),
+    ));
     v.push(mk(ShapeKind::Blur, p(40.0, 450.0), p(220.0, 560.0)));
     v.push(mk(ShapeKind::Pixelate, p(260.0, 450.0), p(440.0, 560.0)));
     v.push(mk(ShapeKind::Highlight, p(480.0, 450.0), p(660.0, 500.0)));
@@ -1379,17 +1454,29 @@ mod tests {
         assert_eq!(r, Rect::new(0.0, 5.0, 10.0, 15.0));
         assert!(r.contains(Point::new(5.0, 10.0)));
         assert!(!r.contains(Point::new(11.0, 10.0)));
-        assert_eq!(r.intersect(&Rect::new(5.0, 0.0, 100.0, 10.0)), Some(Rect::new(5.0, 5.0, 5.0, 5.0)));
+        assert_eq!(
+            r.intersect(&Rect::new(5.0, 0.0, 100.0, 10.0)),
+            Some(Rect::new(5.0, 5.0, 5.0, 5.0))
+        );
         assert_eq!(r.intersect(&Rect::new(50.0, 0.0, 1.0, 1.0)), None);
     }
 
     #[test]
     fn resize_handles() {
         let r = Rect::new(10.0, 10.0, 100.0, 50.0);
-        assert_eq!(r.resized(Handle::BottomRight, Point::new(60.0, 40.0), false), Rect::new(10.0, 10.0, 50.0, 30.0));
-        assert_eq!(r.resized(Handle::Left, Point::new(0.0, 999.0), false), Rect::new(0.0, 10.0, 110.0, 50.0));
+        assert_eq!(
+            r.resized(Handle::BottomRight, Point::new(60.0, 40.0), false),
+            Rect::new(10.0, 10.0, 50.0, 30.0)
+        );
+        assert_eq!(
+            r.resized(Handle::Left, Point::new(0.0, 999.0), false),
+            Rect::new(0.0, 10.0, 110.0, 50.0)
+        );
         // Crossing over flips the rect but keeps it normalized.
-        assert_eq!(r.resized(Handle::Right, Point::new(0.0, 0.0), false), Rect::new(0.0, 10.0, 10.0, 50.0));
+        assert_eq!(
+            r.resized(Handle::Right, Point::new(0.0, 0.0), false),
+            Rect::new(0.0, 10.0, 10.0, 50.0)
+        );
         // Aspect ratio 2:1 is preserved, anchored at top-left.
         let a = r.resized(Handle::BottomRight, Point::new(210.0, 30.0), true);
         assert_eq!(a, Rect::new(10.0, 10.0, 200.0, 100.0));
@@ -1397,25 +1484,49 @@ mod tests {
 
     #[test]
     fn hit_testing() {
-        let line = shape(ShapeKind::Line, Point::new(0.0, 0.0), Point::new(100.0, 0.0));
+        let line = shape(
+            ShapeKind::Line,
+            Point::new(0.0, 0.0),
+            Point::new(100.0, 0.0),
+        );
         assert!(line.hit(Point::new(50.0, 3.0), 2.0));
         assert!(!line.hit(Point::new(50.0, 10.0), 2.0));
         assert!(!line.hit(Point::new(110.0, 0.0), 2.0));
 
-        let el = shape(ShapeKind::Ellipse, Point::new(0.0, 0.0), Point::new(100.0, 50.0));
+        let el = shape(
+            ShapeKind::Ellipse,
+            Point::new(0.0, 0.0),
+            Point::new(100.0, 50.0),
+        );
         assert!(el.hit(Point::new(50.0, 25.0), 0.0));
         assert!(!el.hit(Point::new(2.0, 2.0), 0.0));
 
-        let rect = shape(ShapeKind::Rectangle, Point::new(10.0, 10.0), Point::new(20.0, 20.0));
+        let rect = shape(
+            ShapeKind::Rectangle,
+            Point::new(10.0, 10.0),
+            Point::new(20.0, 20.0),
+        );
         assert!(rect.hit(Point::new(15.0, 15.0), 0.0));
         assert!(!rect.hit(Point::new(30.0, 15.0), 0.0));
 
-        let mut free = shape(ShapeKind::Freehand, Point::new(0.0, 0.0), Point::new(0.0, 0.0));
-        free.points = vec![Point::new(0.0, 0.0), Point::new(10.0, 10.0), Point::new(20.0, 0.0)];
+        let mut free = shape(
+            ShapeKind::Freehand,
+            Point::new(0.0, 0.0),
+            Point::new(0.0, 0.0),
+        );
+        free.points = vec![
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 10.0),
+            Point::new(20.0, 0.0),
+        ];
         assert!(free.hit(Point::new(15.0, 5.0), 1.0));
         assert!(!free.hit(Point::new(10.0, 0.0), 1.0));
 
-        let mut step = shape(ShapeKind::Step, Point::new(50.0, 50.0), Point::new(50.0, 50.0));
+        let mut step = shape(
+            ShapeKind::Step,
+            Point::new(50.0, 50.0),
+            Point::new(50.0, 50.0),
+        );
         step.style.font_size = 20.0;
         assert!(step.hit(Point::new(60.0, 50.0), 0.0));
         assert!(!step.hit(Point::new(80.0, 50.0), 0.0));
@@ -1423,7 +1534,11 @@ mod tests {
 
     #[test]
     fn freehand_resize_scales_points() {
-        let mut f = shape(ShapeKind::Freehand, Point::new(0.0, 0.0), Point::new(0.0, 0.0));
+        let mut f = shape(
+            ShapeKind::Freehand,
+            Point::new(0.0, 0.0),
+            Point::new(0.0, 0.0),
+        );
         f.points = vec![Point::new(0.0, 0.0), Point::new(10.0, 10.0)];
         let orig = f.clone();
         f.resize(&orig, Handle::BottomRight, Point::new(20.0, 40.0), false);
@@ -1433,7 +1548,11 @@ mod tests {
 
     #[test]
     fn translate_moves_everything() {
-        let mut b = shape(ShapeKind::SpeechBalloon, Point::new(0.0, 0.0), Point::new(10.0, 10.0));
+        let mut b = shape(
+            ShapeKind::SpeechBalloon,
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 10.0),
+        );
         b.tail = Point::new(5.0, 30.0);
         b.translate(Point::new(3.0, -2.0));
         assert_eq!(b.rect(), Rect::new(3.0, -2.0, 10.0, 10.0));
@@ -1442,17 +1561,32 @@ mod tests {
 
     #[test]
     fn creation_constraints() {
-        let mut r = shape(ShapeKind::Rectangle, Point::new(0.0, 0.0), Point::new(0.0, 0.0));
+        let mut r = shape(
+            ShapeKind::Rectangle,
+            Point::new(0.0, 0.0),
+            Point::new(0.0, 0.0),
+        );
         r.update_create(Point::new(30.0, -10.0), true);
         assert_eq!(r.rect(), Rect::new(0.0, -30.0, 30.0, 30.0));
         let mut l = shape(ShapeKind::Line, Point::new(0.0, 0.0), Point::new(0.0, 0.0));
         l.update_create(Point::new(100.0, 4.0), true);
         assert!((l.end.y).abs() < 1e-9);
         assert!(l.end.x > 99.0);
-        assert!(shape(ShapeKind::Rectangle, Point::new(0.0, 0.0), Point::new(1.0, 50.0)).is_degenerate());
+        assert!(
+            shape(
+                ShapeKind::Rectangle,
+                Point::new(0.0, 0.0),
+                Point::new(1.0, 50.0)
+            )
+            .is_degenerate()
+        );
         let mut click = shape(ShapeKind::Blur, Point::new(5.0, 5.0), Point::new(5.0, 5.0));
         assert!(!click.apply_click_defaults());
-        let mut st = shape(ShapeKind::Sticker, Point::new(100.0, 100.0), Point::new(100.0, 100.0));
+        let mut st = shape(
+            ShapeKind::Sticker,
+            Point::new(100.0, 100.0),
+            Point::new(100.0, 100.0),
+        );
         assert!(st.apply_click_defaults());
         assert_eq!(st.rect().center(), Point::new(100.0, 100.0));
         assert_eq!(st.rect().w, STICKER_SIZE);

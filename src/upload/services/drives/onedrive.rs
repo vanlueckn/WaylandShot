@@ -15,11 +15,18 @@ pub struct OneDrive;
 
 fn tenant(cfg: &Value) -> String {
     let t = cfg.str("tenant");
-    if t.trim().is_empty() { "common".into() } else { t.trim().to_string() }
+    if t.trim().is_empty() {
+        "common".into()
+    } else {
+        t.trim().to_string()
+    }
 }
 
 fn token_url(cfg: &Value) -> String {
-    format!("https://login.microsoftonline.com/{}/oauth2/v2.0/token", tenant(cfg))
+    format!(
+        "https://login.microsoftonline.com/{}/oauth2/v2.0/token",
+        tenant(cfg)
+    )
 }
 
 /// Direct-download URL for a sharing link, using the OneDrive shares API encoding.
@@ -59,22 +66,39 @@ fn upload(token: &str, path: &str, req: &FileRequest, ctx: &UploadContext) -> Re
         let (status, text, _) = send_raw(
             http::client()
                 .put(&upload_url)
-                .header("Content-Range", format!("bytes {}-{}/{}", offset, end - 1, total))
-                .body(chunk_body(&req.data[offset..end], offset as u64, total, ctx)),
+                .header(
+                    "Content-Range",
+                    format!("bytes {}-{}/{}", offset, end - 1, total),
+                )
+                .body(chunk_body(
+                    &req.data[offset..end],
+                    offset as u64,
+                    total,
+                    ctx,
+                )),
         )?;
         match status {
             200 | 201 => return parse_json(&text),
             202 => offset = end,
-            _ => bail!("Upload chunk failed: HTTP {status}: {}", http::truncate(&text, 500)),
+            _ => bail!(
+                "Upload chunk failed: HTTP {status}: {}",
+                http::truncate(&text, 500)
+            ),
         }
     }
     bail!("OneDrive did not finalize the upload")
 }
 
 impl Service for OneDrive {
-    fn id(&self) -> &str { "onedrive" }
-    fn name(&self) -> &str { "OneDrive" }
-    fn categories(&self) -> &[Category] { CATS }
+    fn id(&self) -> &str {
+        "onedrive"
+    }
+    fn name(&self) -> &str {
+        "OneDrive"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
     fn fields(&self) -> Vec<Field> {
         let mut f = oauth_fields(
             "Register an app at entra.microsoft.com → App registrations (supported account types: personal and \
@@ -85,21 +109,40 @@ impl Service for OneDrive {
             0,
             "0 = pick a free port automatically (the port is ignored for loopback redirect URIs)",
         );
-        f.insert(1, Field::text("tenant", "Tenant", "common").help("common, consumers, organizations or a tenant ID"));
-        f.push(Field::text("folder_path", "Folder path", "WaylandShot/%y-%mo").help("Folder in your OneDrive; name pattern tokens supported"));
+        f.insert(
+            1,
+            Field::text("tenant", "Tenant", "common")
+                .help("common, consumers, organizations or a tenant ID"),
+        );
+        f.push(
+            Field::text("folder_path", "Folder path", "WaylandShot/%y-%mo")
+                .help("Folder in your OneDrive; name pattern tokens supported"),
+        );
         f.push(Field::bool("create_link", "Create sharing link", true));
         f.push(Field::choice(
             "link_scope",
             "Link scope",
-            vec![("anonymous", "Anyone with the link"), ("organization", "People in my organization")],
+            vec![
+                ("anonymous", "Anyone with the link"),
+                ("organization", "People in my organization"),
+            ],
             "anonymous",
         ));
-        f.push(Field::bool("direct_link", "Use direct download link", false));
+        f.push(Field::bool(
+            "direct_link",
+            "Use direct download link",
+            false,
+        ));
         f
     }
-    fn is_configured(&self, cfg: &Value) -> bool { !cfg.str("access_token").is_empty() }
+    fn is_configured(&self, cfg: &Value) -> bool {
+        !cfg.str("access_token").is_empty()
+    }
     fn action(&self, cfg: &mut Value, action: &str) -> Result<String> {
-        let auth_url = format!("https://login.microsoftonline.com/{}/oauth2/v2.0/authorize", tenant(cfg));
+        let auth_url = format!(
+            "https://login.microsoftonline.com/{}/oauth2/v2.0/authorize",
+            tenant(cfg)
+        );
         let tok = token_url(cfg);
         let ep = OAuthEndpoints {
             auth_url: &auth_url,
@@ -111,7 +154,12 @@ impl Service for OneDrive {
         };
         oauth_action(cfg, action, &ep)
     }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         let token = oauth::access_token(cfg, &token_url(cfg))?;
         let folder = expand_pattern(&cfg.str("folder_path"));
         let path = join_path(&[&folder, req.file_name]);
@@ -134,8 +182,13 @@ impl Service for OneDrive {
                 .json(&json!({ "type": "view", "scope": scope })),
         )
         .context("creating sharing link")?;
-        let web = json_str(&link, "link.webUrl").context("no link.webUrl in createLink response")?;
-        let url = if cfg.bool("direct_link") { direct_link(&web) } else { web };
+        let web =
+            json_str(&link, "link.webUrl").context("no link.webUrl in createLink response")?;
+        let url = if cfg.bool("direct_link") {
+            direct_link(&web)
+        } else {
+            web
+        };
         let mut r = UploadResult::url(url);
         r.response = item.to_string();
         Ok(r)
@@ -148,7 +201,10 @@ mod tests {
 
     #[test]
     fn direct() {
-        assert_eq!(direct_link("https://1drv.ms/i/s!abc"), "https://api.onedrive.com/v1.0/shares/u!aHR0cHM6Ly8xZHJ2Lm1zL2kvcyFhYmM/root/content");
+        assert_eq!(
+            direct_link("https://1drv.ms/i/s!abc"),
+            "https://api.onedrive.com/v1.0/shares/u!aHR0cHM6Ly8xZHJ2Lm1zL2kvcyFhYmM/root/content"
+        );
         assert_eq!(CHUNK % (320 * 1024), 0);
     }
 }

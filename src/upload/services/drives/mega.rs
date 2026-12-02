@@ -7,7 +7,7 @@ use crate::upload::{FileRequest, UploadResult};
 use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use aes::{Aes128, Block};
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use base64::{alphabet, Engine};
+use base64::{Engine, alphabet};
 use hmac::{Hmac, Mac};
 use num_bigint::BigUint;
 use reqwest::blocking::Client;
@@ -19,7 +19,9 @@ const API_URL: &str = "https://g.api.mega.co.nz/cs";
 
 const B64: GeneralPurpose = GeneralPurpose::new(
     &alphabet::URL_SAFE,
-    GeneralPurposeConfig::new().with_encode_padding(false).with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    GeneralPurposeConfig::new()
+        .with_encode_padding(false)
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent),
 );
 
 fn b64e(data: &[u8]) -> String {
@@ -28,7 +30,16 @@ fn b64e(data: &[u8]) -> String {
 
 fn b64d(s: &str) -> Result<Vec<u8>> {
     // MEGA sometimes uses the standard alphabet; normalise to URL-safe.
-    let s: String = s.trim().chars().map(|c| match c { '+' => '-', '/' => '_', c => c }).filter(|c| *c != '=').collect();
+    let s: String = s
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '+' => '-',
+            '/' => '_',
+            c => c,
+        })
+        .filter(|c| *c != '=')
+        .collect();
     B64.decode(s.as_bytes()).context("invalid base64 from MEGA")
 }
 
@@ -42,7 +53,7 @@ fn cipher(key: &[u8]) -> Aes128 {
 fn ecb_encrypt(key: &[u8], data: &[u8]) -> Vec<u8> {
     let c = cipher(key);
     let mut out = data.to_vec();
-    for b in out.chunks_exact_mut(16) {
+    for b in out.as_chunks_mut::<16>().0 {
         c.encrypt_block(Block::from_mut_slice(b));
     }
     out
@@ -51,7 +62,7 @@ fn ecb_encrypt(key: &[u8], data: &[u8]) -> Vec<u8> {
 fn ecb_decrypt(key: &[u8], data: &[u8]) -> Vec<u8> {
     let c = cipher(key);
     let mut out = data.to_vec();
-    for b in out.chunks_exact_mut(16) {
+    for b in out.as_chunks_mut::<16>().0 {
         c.decrypt_block(Block::from_mut_slice(b));
     }
     out
@@ -62,7 +73,7 @@ fn cbc_encrypt(key: &[u8], data: &[u8]) -> Vec<u8> {
     let c = cipher(key);
     let mut prev = [0u8; 16];
     let mut out = Vec::with_capacity(data.len());
-    for b in data.chunks_exact(16) {
+    for b in data.as_chunks::<16>().0 {
         let mut blk = [0u8; 16];
         for i in 0..16 {
             blk[i] = b[i] ^ prev[i];
@@ -101,7 +112,9 @@ fn prepare_key_v1(password: &[u8]) -> [u8; 16] {
         })
         .collect();
     let mut pkey = [0u8; 16];
-    pkey.copy_from_slice(&a32_to_bytes(&[0x93C467E3, 0x7DB0C7A4, 0xD1BE3F81, 0x0152CB56]));
+    pkey.copy_from_slice(&a32_to_bytes(&[
+        0x93C467E3, 0x7DB0C7A4, 0xD1BE3F81, 0x0152CB56,
+    ]));
     for _ in 0..0x10000 {
         for c in &ciphers {
             c.encrypt_block(Block::from_mut_slice(&mut pkey));
@@ -204,8 +217,8 @@ fn chunk_bounds(size: usize) -> Vec<(usize, usize)> {
 /// AES-128-CTR with MEGA's counter layout (nonce || 64-bit big-endian block index).
 fn ctr_apply(c: &Aes128, nonce: &[u8; 8], offset: usize, data: &mut [u8]) {
     debug_assert_eq!(offset % 16, 0);
-    let mut idx = (offset / 16) as u64;
-    for chunk in data.chunks_mut(16) {
+    let first = (offset / 16) as u64;
+    for (idx, chunk) in (first..).zip(data.chunks_mut(16)) {
         let mut ks = [0u8; 16];
         ks[..8].copy_from_slice(nonce);
         ks[8..].copy_from_slice(&idx.to_be_bytes());
@@ -213,7 +226,6 @@ fn ctr_apply(c: &Aes128, nonce: &[u8; 8], offset: usize, data: &mut [u8]) {
         for (a, b) in chunk.iter_mut().zip(ks.iter()) {
             *a ^= b;
         }
-        idx += 1;
     }
 }
 
@@ -311,7 +323,11 @@ struct Api {
 
 impl Api {
     fn new() -> Self {
-        Self { client: http::client(), seq: rand::thread_rng().gen_range(0..0xFFFF_FFFF), sid: String::new() }
+        Self {
+            client: http::client(),
+            seq: rand::thread_rng().gen_range(0..0xFFFF_FFFF),
+            sid: String::new(),
+        }
     }
 
     fn req(&mut self, cmd: Value) -> Result<Value> {
@@ -351,7 +367,11 @@ fn login(api: &mut Api, cfg: &mut Value) -> Result<()> {
     api.sid.clear();
     let pre = api.req(json!({ "a": "us0", "user": email }))?;
     let (pkey, uh) = if pre.get("v").and_then(Value::as_i64) == Some(2) {
-        let salt = b64d(pre.get("s").and_then(Value::as_str).context("no salt in prelogin response")?)?;
+        let salt = b64d(
+            pre.get("s")
+                .and_then(Value::as_str)
+                .context("no salt in prelogin response")?,
+        )?;
         let dk = pbkdf2_sha512(password.as_bytes(), &salt, 100_000, 32);
         let mut pk = [0u8; 16];
         pk.copy_from_slice(&dk[..16]);
@@ -368,11 +388,17 @@ fn login(api: &mut Api, cfg: &mut Value) -> Result<()> {
     }
     let res = match api.req(cmd) {
         Err(e) if matches!(e.downcast_ref::<MegaError>(), Some(MegaError(-26))) => {
-            bail!("This account uses two-factor authentication: enter the current 2FA code and log in again")
+            bail!(
+                "This account uses two-factor authentication: enter the current 2FA code and log in again"
+            )
         }
         r => r?,
     };
-    let k = b64d(res.get("k").and_then(Value::as_str).context("no master key in login response")?)?;
+    let k = b64d(
+        res.get("k")
+            .and_then(Value::as_str)
+            .context("no master key in login response")?,
+    )?;
     if k.len() < 16 {
         bail!("invalid master key");
     }
@@ -385,7 +411,11 @@ fn login(api: &mut Api, cfg: &mut Value) -> Result<()> {
         }
         tsid.to_string()
     } else if let Some(csid) = res.get("csid").and_then(Value::as_str) {
-        let privk = b64d(res.get("privk").and_then(Value::as_str).context("no private key in login response")?)?;
+        let privk = b64d(
+            res.get("privk")
+                .and_then(Value::as_str)
+                .context("no private key in login response")?,
+        )?;
         let privk = ecb_decrypt(&master, &privk[..privk.len() / 16 * 16]);
         decrypt_csid(&privk, &b64d(csid)?).context("Wrong password (could not decrypt session)")?
     } else {
@@ -407,7 +437,10 @@ fn root_handle(api: &mut Api, cfg: &mut Value) -> Result<String> {
     let root = files
         .get("f")
         .and_then(Value::as_array)
-        .and_then(|a| a.iter().find(|n| n.get("t").and_then(Value::as_i64) == Some(2)))
+        .and_then(|a| {
+            a.iter()
+                .find(|n| n.get("t").and_then(Value::as_i64) == Some(2))
+        })
         .and_then(|n| n.get("h").and_then(Value::as_str))
         .context("could not find the Cloud Drive root folder")?
         .to_string();
@@ -415,7 +448,12 @@ fn root_handle(api: &mut Api, cfg: &mut Value) -> Result<String> {
     Ok(root)
 }
 
-fn do_upload(api: &mut Api, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+fn do_upload(
+    api: &mut Api,
+    cfg: &mut Value,
+    ctx: &UploadContext,
+    req: &FileRequest,
+) -> Result<UploadResult> {
     let master = b64d(&cfg.str("master_key"))?;
     if master.len() != 16 {
         bail!("invalid stored MEGA master key; log in again");
@@ -426,7 +464,11 @@ fn do_upload(api: &mut Api, cfg: &mut Value, ctx: &UploadContext, req: &FileRequ
     }
     let size = req.data.len();
     let ul = api.req(json!({ "a": "u", "s": size }))?;
-    let upload_url = ul.get("p").and_then(Value::as_str).context("no upload URL from MEGA")?.to_string();
+    let upload_url = ul
+        .get("p")
+        .and_then(Value::as_str)
+        .context("no upload URL from MEGA")?
+        .to_string();
 
     let mut rng = rand::thread_rng();
     let file_key: [u8; 16] = rng.r#gen();
@@ -442,13 +484,15 @@ fn do_upload(api: &mut Api, cfg: &mut Value, ctx: &UploadContext, req: &FileRequ
         let mut enc = plain.to_vec();
         ctr_apply(&c, &nonce, start, &mut enc);
         let text = http::send_text(
-            api.client.post(format!("{upload_url}/{start}")).body(chunk_body(&enc, start as u64, size as u64, ctx)),
+            api.client
+                .post(format!("{upload_url}/{start}"))
+                .body(chunk_body(&enc, start as u64, size as u64, ctx)),
         )?;
         let text = text.trim();
-        if let Ok(code) = text.parse::<i64>() {
-            if code < 0 {
-                return Err(MegaError(code).into());
-            }
+        if let Ok(code) = text.parse::<i64>()
+            && code < 0
+        {
+            return Err(MegaError(code).into());
         }
         if !text.is_empty() {
             handle = text.to_string();
@@ -484,9 +528,15 @@ fn do_upload(api: &mut Api, cfg: &mut Value, ctx: &UploadContext, req: &FileRequ
 pub struct Mega;
 
 impl Service for Mega {
-    fn id(&self) -> &str { "mega" }
-    fn name(&self) -> &str { "MEGA" }
-    fn categories(&self) -> &[Category] { CATS }
+    fn id(&self) -> &str {
+        "mega"
+    }
+    fn name(&self) -> &str {
+        "MEGA"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::text("email", "Email", ""),
@@ -503,7 +553,8 @@ impl Service for Mega {
         ]
     }
     fn is_configured(&self, cfg: &Value) -> bool {
-        !cfg.str("email").is_empty() && (!cfg.str("password").is_empty() || !cfg.str("session_id").is_empty())
+        !cfg.str("email").is_empty()
+            && (!cfg.str("password").is_empty() || !cfg.str("session_id").is_empty())
     }
     fn action(&self, cfg: &mut Value, action: &str) -> Result<String> {
         match action {
@@ -522,7 +573,12 @@ impl Service for Mega {
             _ => bail!("unknown action {action}"),
         }
     }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         if req.data.is_empty() {
             bail!("MEGA: empty files cannot be uploaded");
         }
@@ -585,7 +641,12 @@ mod tests {
         assert_eq!(chunk_bounds(0x20001), vec![(0, 0x20000), (0x20000, 1)]);
         let b = chunk_bounds(10 * 1024 * 1024);
         let sizes: Vec<usize> = b.iter().map(|c| c.1).take(9).collect();
-        assert_eq!(sizes, vec![0x20000, 0x40000, 0x60000, 0x80000, 0xA0000, 0xC0000, 0xE0000, 0x100000, 0x100000]);
+        assert_eq!(
+            sizes,
+            vec![
+                0x20000, 0x40000, 0x60000, 0x80000, 0xA0000, 0xC0000, 0xE0000, 0x100000, 0x100000
+            ]
+        );
         assert_eq!(b.iter().map(|c| c.1).sum::<usize>(), 10 * 1024 * 1024);
         for w in b.windows(2) {
             assert_eq!(w[0].0 + w[0].1, w[1].0);
@@ -675,7 +736,12 @@ mod tests {
             v.extend(b);
             v
         }
-        let (p, q, d, u) = (BigUint::from(61u32), BigUint::from(53u32), BigUint::from(2753u32), BigUint::from(1u32));
+        let (p, q, d, u) = (
+            BigUint::from(61u32),
+            BigUint::from(53u32),
+            BigUint::from(2753u32),
+            BigUint::from(1u32),
+        );
         let mut privk = Vec::new();
         for x in [&p, &q, &d, &u] {
             privk.extend(mpi(x));

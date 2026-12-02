@@ -31,7 +31,13 @@ pub fn hexdump(data: &[u8]) -> String {
             }
         }
         out.push_str(" |");
-        out.extend(chunk.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' }));
+        out.extend(chunk.iter().map(|&b| {
+            if (0x20..0x7f).contains(&b) {
+                b as char
+            } else {
+                '.'
+            }
+        }));
         out.push_str("|\n");
     }
     out
@@ -85,7 +91,8 @@ impl Ui {
             Content::Image(tex) => {
                 self.picture.set_paintable(Some(tex));
                 self.stack.set_visible_child_name("image");
-                self.info.set_text(&format!("Image · {} × {} px", tex.width(), tex.height()));
+                self.info
+                    .set_text(&format!("Image · {} × {} px", tex.width(), tex.height()));
             }
             Content::Files(files) => {
                 self.files.remove_all();
@@ -100,11 +107,20 @@ impl Ui {
                         })
                         .unwrap_or_else(|_| "Missing".into());
                     let row = adw::ActionRow::builder()
-                        .title(f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                        .title(
+                            f.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                        )
                         .subtitle(f.display().to_string())
                         .use_markup(false)
                         .build();
-                    row.add_suffix(&gtk::Label::builder().label(size).css_classes(["dim-label"]).build());
+                    row.add_suffix(
+                        &gtk::Label::builder()
+                            .label(size)
+                            .css_classes(["dim-label"])
+                            .build(),
+                    );
                     self.files.append(&row);
                 }
                 self.stack.set_visible_child_name("files");
@@ -120,7 +136,11 @@ impl Ui {
         let mimes: Vec<String> = formats.mime_types().iter().map(|m| m.to_string()).collect();
         // GTypes are only meaningful when the content comes from this process.
         let gtypes: Vec<String> = if self.clipboard.is_local() {
-            formats.types().iter().map(|t| t.name().to_string()).collect()
+            formats
+                .types()
+                .iter()
+                .map(|t| t.name().to_string())
+                .collect()
         } else {
             Vec::new()
         };
@@ -133,7 +153,11 @@ impl Ui {
         }
         if mimes.is_empty() && gtypes.is_empty() {
             self.formats.append(
-                &gtk::Label::builder().label("No formats").css_classes(["dim-label"]).margin_top(12).build(),
+                &gtk::Label::builder()
+                    .label("No formats")
+                    .css_classes(["dim-label"])
+                    .margin_top(12)
+                    .build(),
             );
         }
         *self.mimes.borrow_mut() = mimes.clone();
@@ -159,35 +183,40 @@ impl Ui {
         } else if deser.contains_type(gdk::Texture::static_type())
             || mimes.iter().any(|m| m.starts_with("image/"))
         {
-            self.clipboard.read_texture_async(None::<&gio::Cancellable>, move |res| {
-                let Some(ui) = w.upgrade() else { return };
-                match res {
-                    Ok(Some(tex)) => ui.set_content(Content::Image(tex)),
-                    _ => ui.read_text(),
-                }
-            });
+            self.clipboard
+                .read_texture_async(None::<&gio::Cancellable>, move |res| {
+                    let Some(ui) = w.upgrade() else { return };
+                    match res {
+                        Ok(Some(tex)) => ui.set_content(Content::Image(tex)),
+                        _ => ui.read_text(),
+                    }
+                });
         } else if deser.contains_type(glib::GString::static_type())
             || deser.contains_type(String::static_type())
-            || mimes.iter().any(|m| m.starts_with("text/") || m.contains("STRING"))
+            || mimes
+                .iter()
+                .any(|m| m.starts_with("text/") || m.contains("STRING"))
         {
             self.read_text();
         } else {
             self.set_content(Content::Empty);
             if !mimes.is_empty() {
-                self.info.set_text("No previewable content · select a format to inspect it");
+                self.info
+                    .set_text("No previewable content · select a format to inspect it");
             }
         }
     }
 
     fn read_text(self: &Rc<Self>) {
         let w = Rc::downgrade(self);
-        self.clipboard.read_text_async(None::<&gio::Cancellable>, move |res| {
-            let Some(ui) = w.upgrade() else { return };
-            match res {
-                Ok(Some(t)) => ui.set_content(Content::Text(t.to_string())),
-                _ => ui.set_content(Content::Empty),
-            }
-        });
+        self.clipboard
+            .read_text_async(None::<&gio::Cancellable>, move |res| {
+                let Some(ui) = w.upgrade() else { return };
+                match res {
+                    Ok(Some(t)) => ui.set_content(Content::Text(t.to_string())),
+                    _ => ui.set_content(Content::Empty),
+                }
+            });
     }
 
     fn show_raw(self: &Rc<Self>, mime: String) {
@@ -195,10 +224,14 @@ impl Ui {
         let w = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let res = async {
-                let (stream, _) = clipboard.read_future(&[mime.as_str()], glib::Priority::DEFAULT).await?;
+                let (stream, _) = clipboard
+                    .read_future(&[mime.as_str()], glib::Priority::DEFAULT)
+                    .await?;
                 let mut data = Vec::new();
                 loop {
-                    let chunk = stream.read_bytes_future(64 * 1024, glib::Priority::DEFAULT).await?;
+                    let chunk = stream
+                        .read_bytes_future(64 * 1024, glib::Priority::DEFAULT)
+                        .await?;
                     if chunk.is_empty() {
                         break;
                     }
@@ -268,7 +301,13 @@ fn format_row(name: &str, kind: Option<&str>) -> gtk::ListBoxRow {
             .build(),
     );
     if let Some(k) = kind {
-        b.append(&gtk::Label::builder().label(k).xalign(0.0).css_classes(["dim-label", "caption"]).build());
+        b.append(
+            &gtk::Label::builder()
+                .label(k)
+                .xalign(0.0)
+                .css_classes(["dim-label", "caption"])
+                .build(),
+        );
     }
     let row = gtk::ListBoxRow::builder().child(&b).build();
     // GType rows can't be read as raw data.
@@ -289,13 +328,21 @@ fn text_view(buffer: &gtk::TextBuffer, monospace: bool) -> gtk::ScrolledWindow {
         .buffer(buffer)
         .editable(false)
         .monospace(monospace)
-        .wrap_mode(if monospace { gtk::WrapMode::None } else { gtk::WrapMode::WordChar })
+        .wrap_mode(if monospace {
+            gtk::WrapMode::None
+        } else {
+            gtk::WrapMode::WordChar
+        })
         .top_margin(8)
         .bottom_margin(8)
         .left_margin(8)
         .right_margin(8)
         .build();
-    gtk::ScrolledWindow::builder().child(&tv).vexpand(true).hexpand(true).build()
+    gtk::ScrolledWindow::builder()
+        .child(&tv)
+        .vexpand(true)
+        .hexpand(true)
+        .build()
 }
 
 /// Open the clipboard viewer.
@@ -360,9 +407,15 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
         .css_classes(["boxed-list"])
         .valign(gtk::Align::Start)
         .build();
-    stack.add_named(&gtk::ScrolledWindow::builder().child(&files).build(), Some("files"));
+    stack.add_named(
+        &gtk::ScrolledWindow::builder().child(&files).build(),
+        Some("files"),
+    );
     let raw = gtk::TextBuffer::new(None);
-    let raw_title = gtk::Label::builder().xalign(0.0).css_classes(["heading"]).build();
+    let raw_title = gtk::Label::builder()
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .build();
     let raw_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
     raw_box.append(&raw_title);
     raw_box.append(&text_view(&raw, true));
@@ -386,9 +439,14 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
         .css_classes(["dim-label"])
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
-    let upload_content =
-        adw::ButtonContent::builder().icon_name("document-send-symbolic").label("Upload clipboard content").build();
-    let upload = gtk::Button::builder().child(&upload_content).css_classes(["suggested-action"]).build();
+    let upload_content = adw::ButtonContent::builder()
+        .icon_name("document-send-symbolic")
+        .label("Upload clipboard content")
+        .build();
+    let upload = gtk::Button::builder()
+        .child(&upload_content)
+        .css_classes(["suggested-action"])
+        .build();
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     bar.set_margin_top(6);
     bar.set_margin_bottom(6);

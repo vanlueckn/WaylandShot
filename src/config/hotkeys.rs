@@ -141,18 +141,10 @@ impl HotkeySetting {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
+#[derive(Default)]
 pub struct HotkeysConfig {
     pub hotkeys: Vec<HotkeySetting>,
     pub disabled: bool,
-}
-
-impl Default for HotkeysConfig {
-    fn default() -> Self {
-        Self {
-            hotkeys: Vec::new(),
-            disabled: false,
-        }
-    }
 }
 
 impl HotkeysConfig {

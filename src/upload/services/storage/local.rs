@@ -1,9 +1,11 @@
 //! Shared folder: copy to a local or mounted folder (Nextcloud/Syncthing sync dir, nginx root,
 //! SMB/NFS mount) and build the URL from an HTTP home path.
 
-use super::{clean_dir, expand_pattern, file_name, home_url, CATS, PATTERN_HELP};
-use crate::upload::{Category, Field, FileRequest, Service, SettingsExt, UploadContext, UploadResult};
-use anyhow::{bail, Context, Result};
+use super::{CATS, PATTERN_HELP, clean_dir, expand_pattern, file_name, home_url};
+use crate::upload::{
+    Category, Field, FileRequest, Service, SettingsExt, UploadContext, UploadResult,
+};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::io::Write;
 use std::path::PathBuf;
@@ -12,7 +14,9 @@ pub struct SharedFolder;
 
 fn expand_home(path: &str) -> PathBuf {
     match path.strip_prefix("~/") {
-        Some(rest) => dirs::home_dir().map(|h| h.join(rest)).unwrap_or_else(|| PathBuf::from(path)),
+        Some(rest) => dirs::home_dir()
+            .map(|h| h.join(rest))
+            .unwrap_or_else(|| PathBuf::from(path)),
         None if path == "~" => dirs::home_dir().unwrap_or_else(|| PathBuf::from(path)),
         None => PathBuf::from(path),
     }
@@ -34,9 +38,15 @@ fn unique_path(dir: &std::path::Path, name: &str) -> (PathBuf, String) {
 }
 
 impl Service for SharedFolder {
-    fn id(&self) -> &str { "sharedfolder" }
-    fn name(&self) -> &str { "Shared folder" }
-    fn categories(&self) -> &[Category] { CATS }
+    fn id(&self) -> &str {
+        "sharedfolder"
+    }
+    fn name(&self) -> &str {
+        "Shared folder"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::text("folder", "Folder", "").help("Local or mounted folder, e.g. ~/Nextcloud/Screenshots or /srv/http/screens"),
@@ -50,7 +60,12 @@ impl Service for SharedFolder {
     fn is_configured(&self, cfg: &Value) -> bool {
         !cfg.str("folder").trim().is_empty()
     }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         let folder = cfg.str("folder");
         if folder.trim().is_empty() {
             bail!("Shared folder: no folder configured");
@@ -60,12 +75,14 @@ impl Service for SharedFolder {
         if !sub.is_empty() {
             dir = dir.join(&sub);
         }
-        std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("cannot create {}", dir.display()))?;
         let (path, name) = unique_path(&dir, &file_name(cfg, req));
         // Write to a temp file first so sync clients/web servers never see a partial file.
         let tmp = dir.join(format!(".{name}.part"));
         {
-            let mut f = std::fs::File::create(&tmp).with_context(|| format!("cannot write {}", tmp.display()))?;
+            let mut f = std::fs::File::create(&tmp)
+                .with_context(|| format!("cannot write {}", tmp.display()))?;
             let total = req.data.len() as u64;
             for (i, chunk) in req.data.chunks(256 * 1024).enumerate() {
                 if ctx.is_cancelled() {
@@ -81,10 +98,20 @@ impl Service for SharedFolder {
         std::fs::rename(&tmp, &path).with_context(|| format!("cannot write {}", path.display()))?;
         let response = format!("Copied to {}", path.display());
         match home_url(&cfg.str("http_home"), &sub, cfg.bool("append_dir"), &name) {
-            Some(url) => Ok(UploadResult { response, ..UploadResult::url(url) }),
+            Some(url) => Ok(UploadResult {
+                response,
+                ..UploadResult::url(url)
+            }),
             None => {
-                let file_url = url::Url::from_file_path(&path).map(|u| u.to_string()).unwrap_or_default();
-                Ok(UploadResult { url: file_url, response, is_url_expected: false, ..Default::default() })
+                let file_url = url::Url::from_file_path(&path)
+                    .map(|u| u.to_string())
+                    .unwrap_or_default();
+                Ok(UploadResult {
+                    url: file_url,
+                    response,
+                    is_url_expected: false,
+                    ..Default::default()
+                })
             }
         }
     }

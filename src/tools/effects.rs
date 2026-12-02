@@ -42,7 +42,10 @@ fn yes() -> bool {
 
 impl EffectItem {
     pub fn new(effect: Effect) -> Self {
-        Self { enabled: true, effect }
+        Self {
+            enabled: true,
+            effect,
+        }
     }
 }
 
@@ -113,39 +116,114 @@ impl Anchor {
 /// All available effects with their parameters. Colours are RGBA.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type")]
+#[derive(Default)]
 pub enum Effect {
-    Border { color: Color, size: u32, inside: bool, dashed: bool },
-    Shadow { opacity: f32, size: u32, offset_x: i32, offset_y: i32, color: Color },
-    RoundedCorners { radius: u32 },
-    TornEdge { depth: u32, range: u32, top: bool, right: bool, bottom: bool, left: bool },
-    Reflection { percentage: u32, opacity_start: f32, opacity_end: f32, offset: u32 },
+    Border {
+        color: Color,
+        size: u32,
+        inside: bool,
+        dashed: bool,
+    },
+    Shadow {
+        opacity: f32,
+        size: u32,
+        offset_x: i32,
+        offset_y: i32,
+        color: Color,
+    },
+    RoundedCorners {
+        radius: u32,
+    },
+    TornEdge {
+        depth: u32,
+        range: u32,
+        top: bool,
+        right: bool,
+        bottom: bool,
+        left: bool,
+    },
+    Reflection {
+        percentage: u32,
+        opacity_start: f32,
+        opacity_end: f32,
+        offset: u32,
+    },
     /// Scale by percent.
-    Scale { percent: f32 },
+    Scale {
+        percent: f32,
+    },
     /// Resize to width/height (0 = automatic). With `keep_aspect` the image fits inside;
     /// with `only_shrink` smaller images are left alone (use for "max width/height").
-    Resize { width: u32, height: u32, keep_aspect: bool, only_shrink: bool },
+    Resize {
+        width: u32,
+        height: u32,
+        keep_aspect: bool,
+        only_shrink: bool,
+    },
     /// Add padding around the image.
-    Canvas { left: u32, top: u32, right: u32, bottom: u32, color: Color },
-    Crop { left: u32, top: u32, right: u32, bottom: u32 },
-    Rotate { degrees: f32, expand: bool, background: Color },
-    Flip { horizontal: bool, vertical: bool },
+    Canvas {
+        left: u32,
+        top: u32,
+        right: u32,
+        bottom: u32,
+        color: Color,
+    },
+    Crop {
+        left: u32,
+        top: u32,
+        right: u32,
+        bottom: u32,
+    },
+    Rotate {
+        degrees: f32,
+        expand: bool,
+        background: Color,
+    },
+    Flip {
+        horizontal: bool,
+        vertical: bool,
+    },
+    #[default]
     Grayscale,
     Sepia,
     Invert,
     /// -100..100
-    Brightness { amount: f32 },
+    Brightness {
+        amount: f32,
+    },
     /// -100..100
-    Contrast { amount: f32 },
+    Contrast {
+        amount: f32,
+    },
     /// -100..100 (-100 = grayscale)
-    Saturation { amount: f32 },
-    Hue { degrees: f32 },
-    Gamma { gamma: f32 },
-    Colorize { color: Color, strength: f32 },
-    Blur { radius: f32 },
-    Pixelate { size: u32 },
-    Sharpen { sigma: f32, threshold: u32 },
+    Saturation {
+        amount: f32,
+    },
+    Hue {
+        degrees: f32,
+    },
+    Gamma {
+        gamma: f32,
+    },
+    Colorize {
+        color: Color,
+        strength: f32,
+    },
+    Blur {
+        radius: f32,
+    },
+    Pixelate {
+        size: u32,
+    },
+    Sharpen {
+        sigma: f32,
+        threshold: u32,
+    },
     /// Outline around the opaque shape of the image (grows the canvas).
-    Outline { color: Color, size: u32 },
+    Outline {
+        color: Color,
+        size: u32,
+    },
     /// Text with %y %mo %d %h %mi %s date placeholders.
     WatermarkText {
         text: String,
@@ -159,9 +237,21 @@ pub enum Effect {
         offset_x: i32,
         offset_y: i32,
     },
-    WatermarkImage { path: String, opacity: f32, scale_percent: f32, position: Anchor, offset_x: i32, offset_y: i32 },
+    WatermarkImage {
+        path: String,
+        opacity: f32,
+        scale_percent: f32,
+        position: Anchor,
+        offset_x: i32,
+        offset_y: i32,
+    },
     /// Fill transparent areas with a solid colour or a linear gradient.
-    Background { color: Color, gradient: bool, color2: Color, angle: f32 },
+    Background {
+        color: Color,
+        gradient: bool,
+        color2: Color,
+        angle: f32,
+    },
     /// ShareX "Image beautifier": padding with gradient background, rounded image, shadow.
     Beautify {
         padding: u32,
@@ -175,28 +265,68 @@ pub enum Effect {
     },
 }
 
-impl Default for Effect {
-    fn default() -> Self {
-        Effect::Grayscale
-    }
-}
-
 impl Effect {
     /// One instance of every effect with sensible defaults (for the "Add" menu).
     pub fn all_defaults() -> Vec<Effect> {
         use Effect::*;
         vec![
-            Border { color: [0, 0, 0, 255], size: 2, inside: false, dashed: false },
-            Shadow { opacity: 0.6, size: 12, offset_x: 4, offset_y: 4, color: [0, 0, 0, 255] },
+            Border {
+                color: [0, 0, 0, 255],
+                size: 2,
+                inside: false,
+                dashed: false,
+            },
+            Shadow {
+                opacity: 0.6,
+                size: 12,
+                offset_x: 4,
+                offset_y: 4,
+                color: [0, 0, 0, 255],
+            },
             RoundedCorners { radius: 16 },
-            TornEdge { depth: 12, range: 16, top: false, right: false, bottom: true, left: false },
-            Reflection { percentage: 25, opacity_start: 0.4, opacity_end: 0.0, offset: 2 },
+            TornEdge {
+                depth: 12,
+                range: 16,
+                top: false,
+                right: false,
+                bottom: true,
+                left: false,
+            },
+            Reflection {
+                percentage: 25,
+                opacity_start: 0.4,
+                opacity_end: 0.0,
+                offset: 2,
+            },
             Scale { percent: 50.0 },
-            Resize { width: 1280, height: 0, keep_aspect: true, only_shrink: true },
-            Canvas { left: 20, top: 20, right: 20, bottom: 20, color: [255, 255, 255, 255] },
-            Crop { left: 0, top: 0, right: 0, bottom: 0 },
-            Rotate { degrees: 90.0, expand: true, background: [0, 0, 0, 0] },
-            Flip { horizontal: true, vertical: false },
+            Resize {
+                width: 1280,
+                height: 0,
+                keep_aspect: true,
+                only_shrink: true,
+            },
+            Canvas {
+                left: 20,
+                top: 20,
+                right: 20,
+                bottom: 20,
+                color: [255, 255, 255, 255],
+            },
+            Crop {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            Rotate {
+                degrees: 90.0,
+                expand: true,
+                background: [0, 0, 0, 0],
+            },
+            Flip {
+                horizontal: true,
+                vertical: false,
+            },
             Grayscale,
             Sepia,
             Invert,
@@ -205,11 +335,20 @@ impl Effect {
             Saturation { amount: 30.0 },
             Hue { degrees: 90.0 },
             Gamma { gamma: 1.5 },
-            Colorize { color: [255, 0, 0, 255], strength: 0.3 },
+            Colorize {
+                color: [255, 0, 0, 255],
+                strength: 0.3,
+            },
             Blur { radius: 4.0 },
             Pixelate { size: 10 },
-            Sharpen { sigma: 1.5, threshold: 2 },
-            Outline { color: [255, 0, 0, 255], size: 3 },
+            Sharpen {
+                sigma: 1.5,
+                threshold: 2,
+            },
+            Outline {
+                color: [255, 0, 0, 255],
+                size: 3,
+            },
             WatermarkText {
                 text: "%y-%mo-%d %h:%mi".into(),
                 font: "Sans Bold".into(),
@@ -230,7 +369,12 @@ impl Effect {
                 offset_x: 8,
                 offset_y: 8,
             },
-            Background { color: [255, 255, 255, 255], gradient: false, color2: [200, 200, 200, 255], angle: 90.0 },
+            Background {
+                color: [255, 255, 255, 255],
+                gradient: false,
+                color2: [200, 200, 200, 255],
+                angle: 90.0,
+            },
             Beautify {
                 padding: 48,
                 color: [99, 102, 241, 255],
@@ -298,45 +442,89 @@ pub fn apply_effect(img: &RgbaImage, effect: &Effect) -> RgbaImage {
     use Effect::*;
     let (w, h) = img.dimensions();
     match effect {
-        Border { color, size, inside, dashed } => border(img, *color, *size, *inside, *dashed),
-        Shadow { opacity, size, offset_x, offset_y, color } => {
-            shadow(img, *color, *opacity, *size, *offset_x, *offset_y)
-        }
+        Border {
+            color,
+            size,
+            inside,
+            dashed,
+        } => border(img, *color, *size, *inside, *dashed),
+        Shadow {
+            opacity,
+            size,
+            offset_x,
+            offset_y,
+            color,
+        } => shadow(img, *color, *opacity, *size, *offset_x, *offset_y),
         RoundedCorners { radius } => {
             let mut o = img.clone();
             round_corners(&mut o, *radius as f32);
             o
         }
-        TornEdge { depth, range, top, right, bottom, left } => {
-            torn_edge(img, *depth, *range, [*top, *right, *bottom, *left])
-        }
-        Reflection { percentage, opacity_start, opacity_end, offset } => {
-            reflection(img, *percentage, *opacity_start, *opacity_end, *offset)
-        }
+        TornEdge {
+            depth,
+            range,
+            top,
+            right,
+            bottom,
+            left,
+        } => torn_edge(img, *depth, *range, [*top, *right, *bottom, *left]),
+        Reflection {
+            percentage,
+            opacity_start,
+            opacity_end,
+            offset,
+        } => reflection(img, *percentage, *opacity_start, *opacity_end, *offset),
         Scale { percent } => {
             let f = (percent / 100.0).max(0.001);
             let nw = ((w as f32 * f).round() as u32).max(1);
             let nh = ((h as f32 * f).round() as u32).max(1);
             resize(img, nw, nh)
         }
-        Resize { width, height, keep_aspect, only_shrink } => {
+        Resize {
+            width,
+            height,
+            keep_aspect,
+            only_shrink,
+        } => {
             let (nw, nh) = resize_dims((w, h), *width, *height, *keep_aspect, *only_shrink);
-            if (nw, nh) == (w, h) { img.clone() } else { resize(img, nw, nh) }
+            if (nw, nh) == (w, h) {
+                img.clone()
+            } else {
+                resize(img, nw, nh)
+            }
         }
-        Canvas { left, top, right, bottom, color } => {
+        Canvas {
+            left,
+            top,
+            right,
+            bottom,
+            color,
+        } => {
             let mut o = RgbaImage::from_pixel(w + left + right, h + top + bottom, Rgba(*color));
             blend_over(&mut o, img, *left as i64, *top as i64, 1.0);
             o
         }
-        Crop { left, top, right, bottom } => {
+        Crop {
+            left,
+            top,
+            right,
+            bottom,
+        } => {
             let x = (*left).min(w.saturating_sub(1));
             let y = (*top).min(h.saturating_sub(1));
             let cw = w.saturating_sub(left + right).max(1);
             let ch = h.saturating_sub(top + bottom).max(1);
             image::imageops::crop_imm(img, x, y, cw.min(w - x), ch.min(h - y)).to_image()
         }
-        Rotate { degrees, expand, background } => rotate(img, *degrees, *expand, *background),
-        Flip { horizontal, vertical } => {
+        Rotate {
+            degrees,
+            expand,
+            background,
+        } => rotate(img, *degrees, *expand, *background),
+        Flip {
+            horizontal,
+            vertical,
+        } => {
             let mut o = img.clone();
             if *horizontal {
                 image::imageops::flip_horizontal_in_place(&mut o);
@@ -380,8 +568,12 @@ pub fn apply_effect(img: &RgbaImage, effect: &Effect) -> RgbaImage {
         Hue { degrees } => image::imageops::huerotate(img, *degrees as i32),
         Gamma { gamma } => {
             let inv = 1.0 / gamma.max(0.01);
-            let lut: Vec<f32> = (0..256).map(|v| 255.0 * (v as f32 / 255.0).powf(inv)).collect();
-            map_rgb(img, |r, g, b| (lut[r as usize], lut[g as usize], lut[b as usize]))
+            let lut: Vec<f32> = (0..256)
+                .map(|v| 255.0 * (v as f32 / 255.0).powf(inv))
+                .collect();
+            map_rgb(img, |r, g, b| {
+                (lut[r as usize], lut[g as usize], lut[b as usize])
+            })
         }
         Colorize { color, strength } => {
             let s = strength.clamp(0.0, 1.0);
@@ -394,7 +586,9 @@ pub fn apply_effect(img: &RgbaImage, effect: &Effect) -> RgbaImage {
         }
         Blur { radius } => blur(img, *radius),
         Pixelate { size } => pixelate(img, *size),
-        Sharpen { sigma, threshold } => image::imageops::unsharpen(img, sigma.max(0.1), *threshold as i32),
+        Sharpen { sigma, threshold } => {
+            image::imageops::unsharpen(img, sigma.max(0.1), *threshold as i32)
+        }
         Outline { color, size } => outline(img, *color, *size),
         WatermarkText {
             text,
@@ -409,7 +603,15 @@ pub fn apply_effect(img: &RgbaImage, effect: &Effect) -> RgbaImage {
             offset_y,
         } => {
             let text = expand_date_placeholders(text, chrono::Local::now());
-            let label = render_text(&text, font, *font_size, *color, *background, *padding, *corner_radius);
+            let label = render_text(
+                &text,
+                font,
+                *font_size,
+                *color,
+                *background,
+                *padding,
+                *corner_radius,
+            );
             let mut o = img.clone();
             if let Some(label) = label {
                 let (x, y) = position.place((w, h), label.dimensions(), *offset_x, *offset_y);
@@ -417,7 +619,14 @@ pub fn apply_effect(img: &RgbaImage, effect: &Effect) -> RgbaImage {
             }
             o
         }
-        WatermarkImage { path, opacity, scale_percent, position, offset_x, offset_y } => {
+        WatermarkImage {
+            path,
+            opacity,
+            scale_percent,
+            position,
+            offset_x,
+            offset_y,
+        } => {
             let mut o = img.clone();
             if let Ok(wm) = image::open(path) {
                 let mut wm = wm.to_rgba8();
@@ -432,20 +641,46 @@ pub fn apply_effect(img: &RgbaImage, effect: &Effect) -> RgbaImage {
             }
             o
         }
-        Background { color, gradient, color2, angle } => {
+        Background {
+            color,
+            gradient,
+            color2,
+            angle,
+        } => {
             let mut o = fill(w, h, *color, gradient.then_some(*color2), *angle);
             blend_over(&mut o, img, 0, 0, 1.0);
             o
         }
-        Beautify { padding, color, gradient, color2, angle, corner_radius, shadow_size, shadow_opacity } => {
+        Beautify {
+            padding,
+            color,
+            gradient,
+            color2,
+            angle,
+            corner_radius,
+            shadow_size,
+            shadow_opacity,
+        } => {
             let p = *padding;
-            let mut o = fill(w + 2 * p, h + 2 * p, *color, gradient.then_some(*color2), *angle);
+            let mut o = fill(
+                w + 2 * p,
+                h + 2 * p,
+                *color,
+                gradient.then_some(*color2),
+                *angle,
+            );
             let mut inner = img.clone();
             round_corners(&mut inner, *corner_radius as f32);
             if *shadow_size > 0 && *shadow_opacity > 0.0 {
                 let sh = shadow_layer(&inner, [0, 0, 0, 255], *shadow_opacity, *shadow_size);
                 let s = *shadow_size as i64 * 2;
-                blend_over(&mut o, &sh, p as i64 - s, p as i64 - s + *shadow_size as i64 / 3, 1.0);
+                blend_over(
+                    &mut o,
+                    &sh,
+                    p as i64 - s,
+                    p as i64 - s + *shadow_size as i64 / 3,
+                    1.0,
+                );
             }
             blend_over(&mut o, &inner, p as i64, p as i64, 1.0);
             o
@@ -455,7 +690,10 @@ pub fn apply_effect(img: &RgbaImage, effect: &Effect) -> RgbaImage {
 
 /// Replace ShareX-style date placeholders: %y year, %mo month, %d day, %h hour,
 /// %mi minute, %s second.
-pub fn expand_date_placeholders<Tz: chrono::TimeZone>(text: &str, now: chrono::DateTime<Tz>) -> String
+pub fn expand_date_placeholders<Tz: chrono::TimeZone>(
+    text: &str,
+    now: chrono::DateTime<Tz>,
+) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
@@ -468,7 +706,13 @@ where
 }
 
 /// Target size for a Resize effect (0 = automatic).
-pub fn resize_dims(src: (u32, u32), width: u32, height: u32, keep_aspect: bool, only_shrink: bool) -> (u32, u32) {
+pub fn resize_dims(
+    src: (u32, u32),
+    width: u32,
+    height: u32,
+    keep_aspect: bool,
+    only_shrink: bool,
+) -> (u32, u32) {
     let (w, h) = (src.0.max(1) as f64, src.1.max(1) as f64);
     let (tw, th) = (width as f64, height as f64);
     let (nw, nh) = match (width, height) {
@@ -548,7 +792,9 @@ pub fn fill(w: u32, h: u32, color: Color, color2: Option<Color>, angle: f32) -> 
     RgbaImage::from_fn(w, h, |x, y| {
         let p = (x as f32 + 0.5 - cx) * c + (y as f32 + 0.5 - cy) * s;
         let t = ((p / half + 1.0) / 2.0).clamp(0.0, 1.0);
-        Rgba(std::array::from_fn(|i| (color[i] as f32 + (c2[i] as f32 - color[i] as f32) * t).round() as u8))
+        Rgba(std::array::from_fn(|i| {
+            (color[i] as f32 + (c2[i] as f32 - color[i] as f32) * t).round() as u8
+        }))
     })
 }
 
@@ -566,14 +812,15 @@ fn border(img: &RgbaImage, color: Color, size: u32, inside: bool, dashed: bool) 
     let (w, h) = o.dimensions();
     let dash = (size * 3).max(4);
     let mut paint = |x: u32, y: u32, pos: u32| {
-        if !dashed || (pos / dash) % 2 == 0 {
+        if !dashed || (pos / dash).is_multiple_of(2) {
             let p = o.get_pixel_mut(x, y);
             let sa = color[3] as f32 / 255.0;
             let da = p[3] as f32 / 255.0;
             let oa = sa + da * (1.0 - sa);
             if oa > 0.0 {
                 for c in 0..3 {
-                    p[c] = ((color[c] as f32 * sa + p[c] as f32 * da * (1.0 - sa)) / oa).round() as u8;
+                    p[c] =
+                        ((color[c] as f32 * sa + p[c] as f32 * da * (1.0 - sa)) / oa).round() as u8;
                 }
             }
             p[3] = (oa * 255.0).round() as u8;
@@ -709,7 +956,12 @@ fn shadow_layer(img: &RgbaImage, color: Color, opacity: f32, size: u32) -> RgbaI
     let alpha = color[3] as f32 / 255.0 * opacity.clamp(0.0, 1.0);
     RgbaImage::from_fn(w, h, |x, y| {
         let v = a[(y * w + x) as usize] * alpha;
-        Rgba([color[0], color[1], color[2], v.round().clamp(0.0, 255.0) as u8])
+        Rgba([
+            color[0],
+            color[1],
+            color[2],
+            v.round().clamp(0.0, 255.0) as u8,
+        ])
     })
 }
 
@@ -723,7 +975,13 @@ fn shadow(img: &RgbaImage, color: Color, opacity: f32, size: u32, ox: i32, oy: i
     let max_x = w.max(ox as i64 + w + pad);
     let max_y = h.max(oy as i64 + h + pad);
     let mut o = RgbaImage::new((max_x - min_x) as u32, (max_y - min_y) as u32);
-    blend_over(&mut o, &sh, ox as i64 - pad - min_x, oy as i64 - pad - min_y, 1.0);
+    blend_over(
+        &mut o,
+        &sh,
+        ox as i64 - pad - min_x,
+        oy as i64 - pad - min_y,
+        1.0,
+    );
     blend_over(&mut o, img, -min_x, -min_y, 1.0);
     o
 }
@@ -823,7 +1081,10 @@ fn rotate(img: &RgbaImage, degrees: f32, expand: bool, bg: Color) -> RgbaImage {
     let (w, h) = (img.width() as f32, img.height() as f32);
     let (s, c) = d.to_radians().sin_cos();
     let (nw, nh) = if expand {
-        ((w * c.abs() + h * s.abs()).ceil(), (w * s.abs() + h * c.abs()).ceil())
+        (
+            (w * c.abs() + h * s.abs()).ceil(),
+            (w * s.abs() + h * c.abs()).ceil(),
+        )
     } else {
         (w, h)
     };
@@ -836,7 +1097,12 @@ fn rotate(img: &RgbaImage, degrees: f32, expand: bool, bg: Color) -> RgbaImage {
         let (fx, fy) = (x - x0, y - y0);
         let mut acc = [0f32; 4];
         let mut any = false;
-        for (dx, dy, wt) in [(0, 0, (1.0 - fx) * (1.0 - fy)), (1, 0, fx * (1.0 - fy)), (0, 1, (1.0 - fx) * fy), (1, 1, fx * fy)] {
+        for (dx, dy, wt) in [
+            (0, 0, (1.0 - fx) * (1.0 - fy)),
+            (1, 0, fx * (1.0 - fy)),
+            (0, 1, (1.0 - fx) * fy),
+            (1, 1, fx * fy),
+        ] {
             let px = x0 as i64 + dx;
             let py = y0 as i64 + dy;
             if px < 0 || py < 0 || px >= w as i64 || py >= h as i64 {
@@ -864,7 +1130,9 @@ fn rotate(img: &RgbaImage, degrees: f32, expand: bool, bg: Color) -> RgbaImage {
             let oa = sa + da * (1.0 - sa);
             if oa > 0.0 {
                 for c in 0..3 {
-                    p[c] = ((acc[c] + bg[c] as f32 * da * (1.0 - sa)) / oa).round().clamp(0.0, 255.0) as u8;
+                    p[c] = ((acc[c] + bg[c] as f32 * da * (1.0 - sa)) / oa)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
                 }
             }
             p[3] = (oa * 255.0).round() as u8;
@@ -896,10 +1164,13 @@ fn pixelate(img: &RgbaImage, size: u32) -> RgbaImage {
                 }
             }
             let a = acc[3];
-            let px = if a == 0 {
-                Rgba([0, 0, 0, 0])
-            } else {
-                Rgba([(acc[0] / a) as u8, (acc[1] / a) as u8, (acc[2] / a) as u8, (a / n) as u8])
+            let px = match (
+                acc[0].checked_div(a),
+                acc[1].checked_div(a),
+                acc[2].checked_div(a),
+            ) {
+                (Some(r), Some(g), Some(b)) => Rgba([r as u8, g as u8, b as u8, (a / n) as u8]),
+                _ => Rgba([0, 0, 0, 0]),
             };
             for y in by..ey {
                 for x in bx..ex {
@@ -980,8 +1251,17 @@ pub fn from_surface(s: &mut cairo::ImageSurface) -> RgbaImage {
         let i = y as usize * stride + x as usize * 4;
         let v = u32::from_ne_bytes(data[i..i + 4].try_into().unwrap());
         let a = v >> 24;
-        let un = |c: u32| if a == 0 { 0 } else { ((c * 255 + a / 2) / a).min(255) as u8 };
-        Rgba([un((v >> 16) & 255), un((v >> 8) & 255), un(v & 255), a as u8])
+        let un = |c: u32| {
+            (c * 255 + a / 2)
+                .checked_div(a)
+                .map_or(0, |v| v.min(255) as u8)
+        };
+        Rgba([
+            un((v >> 16) & 255),
+            un((v >> 8) & 255),
+            un(v & 255),
+            a as u8,
+        ])
     })
 }
 
@@ -1015,24 +1295,37 @@ pub fn render_text(
     let fontmap = pangocairo::FontMap::new();
     let ctx = gtk::pango::prelude::FontMapExt::create_context(&fontmap);
     let layout = gtk::pango::Layout::new(&ctx);
-    let mut desc = gtk::pango::FontDescription::from_string(if font.is_empty() { "Sans" } else { font });
+    let mut desc =
+        gtk::pango::FontDescription::from_string(if font.is_empty() { "Sans" } else { font });
     desc.set_absolute_size(size.max(1.0) as f64 * gtk::pango::SCALE as f64);
     layout.set_font_description(Some(&desc));
     layout.set_text(text);
     let (_, logical) = layout.pixel_extents();
-    let (tw, th) = (logical.width().max(1) as u32, logical.height().max(1) as u32);
+    let (tw, th) = (
+        logical.width().max(1) as u32,
+        logical.height().max(1) as u32,
+    );
     let (w, h) = (tw + 2 * padding, th + 2 * padding);
-    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, w as i32, h as i32).ok()?;
+    let mut surface =
+        cairo::ImageSurface::create(cairo::Format::ARgb32, w as i32, h as i32).ok()?;
     {
         let cr = cairo::Context::new(&surface).ok()?;
         let c = |v: u8| v as f64 / 255.0;
         if background[3] > 0 {
-            cr.set_source_rgba(c(background[0]), c(background[1]), c(background[2]), c(background[3]));
+            cr.set_source_rgba(
+                c(background[0]),
+                c(background[1]),
+                c(background[2]),
+                c(background[3]),
+            );
             rounded_rect(&cr, 0.0, 0.0, w as f64, h as f64, radius as f64);
             let _ = cr.fill();
         }
         cr.set_source_rgba(c(color[0]), c(color[1]), c(color[2]), c(color[3]));
-        cr.move_to(padding as f64 - logical.x() as f64, padding as f64 - logical.y() as f64);
+        cr.move_to(
+            padding as f64 - logical.x() as f64,
+            padding as f64 - logical.y() as f64,
+        );
         pangocairo::functions::update_layout(&cr, &layout);
         pangocairo::functions::show_layout(&cr, &layout);
     }
@@ -1053,7 +1346,10 @@ pub fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64)
 // ───────────────────────────── presets ─────────────────────────────
 
 pub fn presets_path() -> std::path::PathBuf {
-    dirs::config_dir().unwrap_or_else(|| ".".into()).join("waylandshot").join("effects.json")
+    dirs::config_dir()
+        .unwrap_or_else(|| ".".into())
+        .join("waylandshot")
+        .join("effects.json")
 }
 
 pub fn load_presets() -> Vec<EffectsPreset> {
@@ -1116,8 +1412,14 @@ mod ui {
             .build();
 
         let preset_model = gtk::StringList::new(&[]);
-        let preset_drop = gtk::DropDown::builder().model(&preset_model).tooltip_text("Load preset").build();
-        let name_entry = gtk::Entry::builder().placeholder_text("Preset name").width_chars(14).build();
+        let preset_drop = gtk::DropDown::builder()
+            .model(&preset_model)
+            .tooltip_text("Load preset")
+            .build();
+        let name_entry = gtk::Entry::builder()
+            .placeholder_text("Preset name")
+            .width_chars(14)
+            .build();
         name_entry.set_text(&preset.name);
 
         let ui = Rc::new(Ui {
@@ -1126,10 +1428,20 @@ mod ui {
             selected: Cell::new(None),
             generation: Cell::new(0),
             pending: RefCell::new(None),
-            list: gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).css_classes(["navigation-sidebar"]).build(),
+            list: gtk::ListBox::builder()
+                .selection_mode(gtk::SelectionMode::Single)
+                .css_classes(["navigation-sidebar"])
+                .build(),
             props: gtk::Box::new(gtk::Orientation::Vertical, 8),
-            picture: gtk::Picture::builder().can_shrink(true).hexpand(true).vexpand(true).build(),
-            status: gtk::Label::builder().css_classes(["dim-label", "caption"]).xalign(0.0).build(),
+            picture: gtk::Picture::builder()
+                .can_shrink(true)
+                .hexpand(true)
+                .vexpand(true)
+                .build(),
+            status: gtk::Label::builder()
+                .css_classes(["dim-label", "caption"])
+                .xalign(0.0)
+                .build(),
             presets: RefCell::new(load_presets()),
             preset_model,
             preset_drop,
@@ -1143,11 +1455,20 @@ mod ui {
         // header
         let header = adw::HeaderBar::new();
         let cancel = gtk::Button::with_label("Cancel");
-        let apply_btn = gtk::Button::builder().label("Apply").css_classes(["suggested-action"]).build();
+        let apply_btn = gtk::Button::builder()
+            .label("Apply")
+            .css_classes(["suggested-action"])
+            .build();
         header.pack_start(&cancel);
         header.pack_end(&apply_btn);
-        let save_btn = gtk::Button::builder().icon_name("document-save-symbolic").tooltip_text("Save preset").build();
-        let del_btn = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Delete preset").build();
+        let save_btn = gtk::Button::builder()
+            .icon_name("document-save-symbolic")
+            .tooltip_text("Save preset")
+            .build();
+        let del_btn = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text("Delete preset")
+            .build();
         let preset_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         preset_box.add_css_class("linked");
         preset_box.append(&ui.preset_drop);
@@ -1157,32 +1478,69 @@ mod ui {
         header.set_title_widget(Some(&preset_box));
 
         // left: effect list + buttons
-        let add_btn = gtk::MenuButton::builder().icon_name("list-add-symbolic").tooltip_text("Add effect").build();
-        let add_list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
+        let add_btn = gtk::MenuButton::builder()
+            .icon_name("list-add-symbolic")
+            .tooltip_text("Add effect")
+            .build();
+        let add_list = gtk::ListBox::builder()
+            .css_classes(["navigation-sidebar"])
+            .build();
         for e in Effect::all_defaults() {
             add_list.append(&gtk::Label::builder().label(e.name()).xalign(0.0).build());
         }
-        let add_scroll = gtk::ScrolledWindow::builder().child(&add_list).min_content_height(420).propagate_natural_width(true).build();
+        let add_scroll = gtk::ScrolledWindow::builder()
+            .child(&add_list)
+            .min_content_height(420)
+            .propagate_natural_width(true)
+            .build();
         let add_pop = gtk::Popover::builder().child(&add_scroll).build();
         add_btn.set_popover(Some(&add_pop));
-        let rm_btn = gtk::Button::builder().icon_name("list-remove-symbolic").tooltip_text("Remove").build();
-        let up_btn = gtk::Button::builder().icon_name("go-up-symbolic").tooltip_text("Move up").build();
-        let down_btn = gtk::Button::builder().icon_name("go-down-symbolic").tooltip_text("Move down").build();
-        let dup_btn = gtk::Button::builder().icon_name("edit-copy-symbolic").tooltip_text("Duplicate").build();
+        let rm_btn = gtk::Button::builder()
+            .icon_name("list-remove-symbolic")
+            .tooltip_text("Remove")
+            .build();
+        let up_btn = gtk::Button::builder()
+            .icon_name("go-up-symbolic")
+            .tooltip_text("Move up")
+            .build();
+        let down_btn = gtk::Button::builder()
+            .icon_name("go-down-symbolic")
+            .tooltip_text("Move down")
+            .build();
+        let dup_btn = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text("Duplicate")
+            .build();
         let btns = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        for b in [add_btn.upcast_ref::<gtk::Widget>(), rm_btn.upcast_ref(), up_btn.upcast_ref(), down_btn.upcast_ref(), dup_btn.upcast_ref()] {
+        for b in [
+            add_btn.upcast_ref::<gtk::Widget>(),
+            rm_btn.upcast_ref(),
+            up_btn.upcast_ref(),
+            down_btn.upcast_ref(),
+            dup_btn.upcast_ref(),
+        ] {
             btns.append(b);
         }
         let left = gtk::Box::new(gtk::Orientation::Vertical, 6);
         left.set_margin_start(6);
         left.set_margin_top(6);
         left.set_margin_bottom(6);
-        left.append(&gtk::ScrolledWindow::builder().child(&ui.list).vexpand(true).min_content_width(200).build());
+        left.append(
+            &gtk::ScrolledWindow::builder()
+                .child(&ui.list)
+                .vexpand(true)
+                .min_content_width(200)
+                .build(),
+        );
         left.append(&btns);
 
         // centre: preview
         let center = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        let frame = gtk::Frame::builder().child(&ui.picture).hexpand(true).vexpand(true).build();
+        let frame = gtk::Frame::builder()
+            .child(&ui.picture)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
         center.append(&frame);
         center.append(&ui.status);
         center.set_margin_top(6);
@@ -1213,37 +1571,57 @@ mod ui {
         window.set_content(Some(&tv));
 
         // signals
-        add_list.connect_row_activated(glib::clone!(#[weak] ui, #[weak] add_pop, move |_, row| {
-            let e = Effect::all_defaults().swap_remove(row.index() as usize);
-            let idx = {
-                let mut p = ui.preset.borrow_mut();
-                let at = ui.selected.get().map(|i| i + 1).unwrap_or(p.effects.len()).min(p.effects.len());
-                p.effects.insert(at, EffectItem::new(e));
-                at
-            };
-            add_pop.popdown();
-            ui.selected.set(Some(idx));
-            rebuild_list(&ui);
-            schedule_preview(&ui);
-        }));
-        rm_btn.connect_clicked(glib::clone!(#[weak] ui, move |_| {
-            if let Some(i) = ui.selected.get() {
-                let n = {
+        add_list.connect_row_activated(glib::clone!(
+            #[weak]
+            ui,
+            #[weak]
+            add_pop,
+            move |_, row| {
+                let e = Effect::all_defaults().swap_remove(row.index() as usize);
+                let idx = {
                     let mut p = ui.preset.borrow_mut();
-                    if i < p.effects.len() { p.effects.remove(i); }
-                    p.effects.len()
+                    let at = ui
+                        .selected
+                        .get()
+                        .map(|i| i + 1)
+                        .unwrap_or(p.effects.len())
+                        .min(p.effects.len());
+                    p.effects.insert(at, EffectItem::new(e));
+                    at
                 };
-                ui.selected.set(if n == 0 { None } else { Some(i.min(n - 1)) });
+                add_pop.popdown();
+                ui.selected.set(Some(idx));
                 rebuild_list(&ui);
                 schedule_preview(&ui);
             }
-        }));
+        ));
+        rm_btn.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            move |_| {
+                if let Some(i) = ui.selected.get() {
+                    let n = {
+                        let mut p = ui.preset.borrow_mut();
+                        if i < p.effects.len() {
+                            p.effects.remove(i);
+                        }
+                        p.effects.len()
+                    };
+                    ui.selected
+                        .set(if n == 0 { None } else { Some(i.min(n - 1)) });
+                    rebuild_list(&ui);
+                    schedule_preview(&ui);
+                }
+            }
+        ));
         let mover = |delta: isize| {
             move |ui: &Rc<Ui>| {
                 if let Some(i) = ui.selected.get() {
                     let j = i as isize + delta;
                     let mut p = ui.preset.borrow_mut();
-                    if j < 0 || j as usize >= p.effects.len() { return; }
+                    if j < 0 || j as usize >= p.effects.len() {
+                        return;
+                    }
                     p.effects.swap(i, j as usize);
                     drop(p);
                     ui.selected.set(Some(j as usize));
@@ -1253,70 +1631,100 @@ mod ui {
             }
         };
         let up = mover(-1);
-        up_btn.connect_clicked(glib::clone!(#[weak] ui, move |_| up(&ui)));
+        up_btn.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            move |_| up(&ui)
+        ));
         let down = mover(1);
-        down_btn.connect_clicked(glib::clone!(#[weak] ui, move |_| down(&ui)));
-        dup_btn.connect_clicked(glib::clone!(#[weak] ui, move |_| {
-            if let Some(i) = ui.selected.get() {
-                let mut p = ui.preset.borrow_mut();
-                let e = p.effects[i].clone();
-                p.effects.insert(i + 1, e);
-                drop(p);
-                ui.selected.set(Some(i + 1));
-                rebuild_list(&ui);
-                schedule_preview(&ui);
+        down_btn.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            move |_| down(&ui)
+        ));
+        dup_btn.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            move |_| {
+                if let Some(i) = ui.selected.get() {
+                    let mut p = ui.preset.borrow_mut();
+                    let e = p.effects[i].clone();
+                    p.effects.insert(i + 1, e);
+                    drop(p);
+                    ui.selected.set(Some(i + 1));
+                    rebuild_list(&ui);
+                    schedule_preview(&ui);
+                }
             }
-        }));
-        ui.list.connect_row_selected(glib::clone!(#[weak] ui, move |_, row| {
-            let idx = row.map(|r| r.index() as usize);
-            if idx != ui.selected.get() || ui.props.first_child().is_none() {
-                ui.selected.set(idx);
-                rebuild_props(&ui);
+        ));
+        ui.list.connect_row_selected(glib::clone!(
+            #[weak]
+            ui,
+            move |_, row| {
+                let idx = row.map(|r| r.index() as usize);
+                if idx != ui.selected.get() || ui.props.first_child().is_none() {
+                    ui.selected.set(idx);
+                    rebuild_props(&ui);
+                }
             }
-        }));
+        ));
 
         // presets
         refresh_preset_model(&ui);
-        ui.preset_drop.connect_selected_notify(glib::clone!(#[weak] ui, move |d| {
-            let i = d.selected() as usize;
-            let p = ui.presets.borrow().get(i).cloned();
-            if let Some(p) = p {
-                if *ui.preset.borrow() == p { return; }
-                ui.name_entry.set_text(&p.name);
-                *ui.preset.borrow_mut() = p;
-                ui.selected.set(None);
-                rebuild_list(&ui);
-                schedule_preview(&ui);
-            }
-        }));
-        save_btn.connect_clicked(glib::clone!(#[weak] ui, move |_| {
-            let name = ui.name_entry.text().trim().to_string();
-            if name.is_empty() {
-                ui.status.set_text("Enter a preset name first");
-                return;
-            }
-            ui.preset.borrow_mut().name = name.clone();
-            let cur = ui.preset.borrow().clone();
-            {
-                let mut ps = ui.presets.borrow_mut();
-                match ps.iter_mut().find(|p| p.name == name) {
-                    Some(p) => *p = cur,
-                    None => ps.push(cur),
+        ui.preset_drop.connect_selected_notify(glib::clone!(
+            #[weak]
+            ui,
+            move |d| {
+                let i = d.selected() as usize;
+                let p = ui.presets.borrow().get(i).cloned();
+                if let Some(p) = p {
+                    if *ui.preset.borrow() == p {
+                        return;
+                    }
+                    ui.name_entry.set_text(&p.name);
+                    *ui.preset.borrow_mut() = p;
+                    ui.selected.set(None);
+                    rebuild_list(&ui);
+                    schedule_preview(&ui);
                 }
             }
-            match save_presets(&ui.presets.borrow()) {
-                Ok(()) => ui.status.set_text(&format!("Preset “{name}” saved")),
-                Err(e) => ui.status.set_text(&format!("Saving presets failed: {e}")),
+        ));
+        save_btn.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            move |_| {
+                let name = ui.name_entry.text().trim().to_string();
+                if name.is_empty() {
+                    ui.status.set_text("Enter a preset name first");
+                    return;
+                }
+                ui.preset.borrow_mut().name = name.clone();
+                let cur = ui.preset.borrow().clone();
+                {
+                    let mut ps = ui.presets.borrow_mut();
+                    match ps.iter_mut().find(|p| p.name == name) {
+                        Some(p) => *p = cur,
+                        None => ps.push(cur),
+                    }
+                }
+                match save_presets(&ui.presets.borrow()) {
+                    Ok(()) => ui.status.set_text(&format!("Preset “{name}” saved")),
+                    Err(e) => ui.status.set_text(&format!("Saving presets failed: {e}")),
+                }
+                refresh_preset_model(&ui);
             }
-            refresh_preset_model(&ui);
-        }));
-        del_btn.connect_clicked(glib::clone!(#[weak] ui, move |_| {
-            let name = ui.name_entry.text().to_string();
-            ui.presets.borrow_mut().retain(|p| p.name != name);
-            let _ = save_presets(&ui.presets.borrow());
-            refresh_preset_model(&ui);
-            ui.status.set_text(&format!("Preset “{name}” deleted"));
-        }));
+        ));
+        del_btn.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            move |_| {
+                let name = ui.name_entry.text().to_string();
+                ui.presets.borrow_mut().retain(|p| p.name != name);
+                let _ = save_presets(&ui.presets.borrow());
+                refresh_preset_model(&ui);
+                ui.status.set_text(&format!("Preset “{name}” deleted"));
+            }
+        ));
 
         // finish
         let finish = {
@@ -1324,12 +1732,16 @@ mod ui {
             let done = done.clone();
             let on_done = on_done.clone();
             move |ok: bool| {
-                if done.replace(true) { return; }
+                if done.replace(true) {
+                    return;
+                }
                 let Some(ui) = ui.upgrade() else { return };
                 if ok {
                     let mut p = ui.preset.borrow().clone();
                     let name = ui.name_entry.text().trim().to_string();
-                    if !name.is_empty() { p.name = name; }
+                    if !name.is_empty() {
+                        p.name = name;
+                    }
                     on_done(Some((apply(&ui.img, &p), p)));
                 } else {
                     on_done(None);
@@ -1387,23 +1799,44 @@ mod ui {
         let effects = ui.preset.borrow().effects.clone();
         for (i, item) in effects.iter().enumerate() {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let check = gtk::CheckButton::builder().active(item.enabled).tooltip_text("Enabled").build();
-            check.connect_toggled(glib::clone!(#[weak] ui, move |c| {
-                if let Some(e) = ui.preset.borrow_mut().effects.get_mut(i) {
-                    e.enabled = c.is_active();
+            let check = gtk::CheckButton::builder()
+                .active(item.enabled)
+                .tooltip_text("Enabled")
+                .build();
+            check.connect_toggled(glib::clone!(
+                #[weak]
+                ui,
+                move |c| {
+                    if let Some(e) = ui.preset.borrow_mut().effects.get_mut(i) {
+                        e.enabled = c.is_active();
+                    }
+                    schedule_preview(&ui);
                 }
-                schedule_preview(&ui);
-            }));
+            ));
             row.append(&check);
-            row.append(&gtk::Label::builder().label(item.effect.name()).xalign(0.0).hexpand(true).build());
+            row.append(
+                &gtk::Label::builder()
+                    .label(item.effect.name())
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .build(),
+            );
             ui.list.append(&row);
         }
         if effects.is_empty() {
             ui.list.set_placeholder(Some(
-                &gtk::Label::builder().label("No effects.\nUse + to add one.").css_classes(["dim-label"]).margin_top(20).build(),
+                &gtk::Label::builder()
+                    .label("No effects.\nUse + to add one.")
+                    .css_classes(["dim-label"])
+                    .margin_top(20)
+                    .build(),
             ));
         }
-        match ui.selected.get().and_then(|i| ui.list.row_at_index(i as i32)) {
+        match ui
+            .selected
+            .get()
+            .and_then(|i| ui.list.row_at_index(i as i32))
+        {
             Some(r) => ui.list.select_row(Some(&r)),
             None => {
                 ui.selected.set(None);
@@ -1416,13 +1849,17 @@ mod ui {
     fn pretty(key: &str) -> String {
         let s = key.replace('_', " ");
         let mut c = s.chars();
-        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        c.next()
+            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+            .unwrap_or_default()
     }
 
     /// (min, max, step, digits) for a numeric field.
     fn hint(key: &str, float: bool) -> (f64, f64, f64, u32) {
         match key {
-            "opacity" | "opacity_start" | "opacity_end" | "shadow_opacity" | "strength" => (0.0, 1.0, 0.05, 2),
+            "opacity" | "opacity_start" | "opacity_end" | "shadow_opacity" | "strength" => {
+                (0.0, 1.0, 0.05, 2)
+            }
             "degrees" | "angle" => (-360.0, 360.0, 1.0, 0),
             "amount" => (-100.0, 100.0, 1.0, 0),
             "gamma" => (0.1, 5.0, 0.05, 2),
@@ -1441,28 +1878,65 @@ mod ui {
             ui.props.remove(&c);
         }
         let Some(idx) = ui.selected.get() else {
-            ui.props.append(&gtk::Label::builder().label("Select an effect to edit its properties.").css_classes(["dim-label"]).wrap(true).build());
+            ui.props.append(
+                &gtk::Label::builder()
+                    .label("Select an effect to edit its properties.")
+                    .css_classes(["dim-label"])
+                    .wrap(true)
+                    .build(),
+            );
             return;
         };
-        let Some(item) = ui.preset.borrow().effects.get(idx).cloned() else { return };
-        ui.props.append(&gtk::Label::builder().label(item.effect.name()).css_classes(["title-3"]).xalign(0.0).build());
-        let serde_json::Value::Object(map) = serde_json::to_value(&item.effect).unwrap_or_default() else { return };
+        let Some(item) = ui.preset.borrow().effects.get(idx).cloned() else {
+            return;
+        };
+        ui.props.append(
+            &gtk::Label::builder()
+                .label(item.effect.name())
+                .css_classes(["title-3"])
+                .xalign(0.0)
+                .build(),
+        );
+        let serde_json::Value::Object(map) = serde_json::to_value(&item.effect).unwrap_or_default()
+        else {
+            return;
+        };
         if map.len() <= 1 {
-            ui.props.append(&gtk::Label::builder().label("This effect has no settings.").css_classes(["dim-label"]).xalign(0.0).build());
+            ui.props.append(
+                &gtk::Label::builder()
+                    .label("This effect has no settings.")
+                    .css_classes(["dim-label"])
+                    .xalign(0.0)
+                    .build(),
+            );
         }
         let map = Rc::new(RefCell::new(map));
         // commit the edited JSON back into the preset
-        let commit = Rc::new(glib::clone!(#[weak] ui, #[strong] map, move || {
-            let v = serde_json::Value::Object(map.borrow().clone());
-            if let Ok(e) = serde_json::from_value::<Effect>(v) {
-                if let Some(it) = ui.preset.borrow_mut().effects.get_mut(idx) {
-                    it.effect = e;
+        let commit = Rc::new(glib::clone!(
+            #[weak]
+            ui,
+            #[strong]
+            map,
+            move || {
+                let v = serde_json::Value::Object(map.borrow().clone());
+                if let Ok(e) = serde_json::from_value::<Effect>(v) {
+                    if let Some(it) = ui.preset.borrow_mut().effects.get_mut(idx) {
+                        it.effect = e;
+                    }
+                    schedule_preview(&ui);
                 }
-                schedule_preview(&ui);
             }
-        }));
-        let grid = gtk::Grid::builder().row_spacing(6).column_spacing(10).build();
-        let keys: Vec<String> = map.borrow().keys().filter(|k| *k != "type").cloned().collect();
+        ));
+        let grid = gtk::Grid::builder()
+            .row_spacing(6)
+            .column_spacing(10)
+            .build();
+        let keys: Vec<String> = map
+            .borrow()
+            .keys()
+            .filter(|k| *k != "type")
+            .cloned()
+            .collect();
         for (row, key) in keys.iter().enumerate() {
             let val = map.borrow()[key].clone();
             let label = gtk::Label::builder().label(pretty(key)).xalign(0.0).build();
@@ -1477,7 +1951,10 @@ mod ui {
             };
             let widget: gtk::Widget = match &val {
                 serde_json::Value::Bool(b) => {
-                    let s = gtk::Switch::builder().active(*b).halign(gtk::Align::Start).build();
+                    let s = gtk::Switch::builder()
+                        .active(*b)
+                        .halign(gtk::Align::Start)
+                        .build();
                     s.connect_active_notify(move |s| set(s.is_active().into()));
                     s.upcast()
                 }
@@ -1485,23 +1962,43 @@ mod ui {
                     let float = n.is_f64();
                     let (min, max, step, digits) = hint(key, float);
                     let sb = gtk::SpinButton::with_range(min, max, step);
-                    sb.set_digits(if float { digits.max(if step < 1.0 { 2 } else { 0 }) } else { 0 });
+                    sb.set_digits(if float {
+                        digits.max(if step < 1.0 { 2 } else { 0 })
+                    } else {
+                        0
+                    });
                     sb.set_value(n.as_f64().unwrap_or(0.0));
                     sb.connect_value_changed(move |sb| {
                         let v = sb.value();
-                        set(if float { serde_json::json!(v) } else if v < 0.0 { serde_json::json!(v.round() as i64) } else { serde_json::json!(v.round() as u64) });
+                        set(if float {
+                            serde_json::json!(v)
+                        } else if v < 0.0 {
+                            serde_json::json!(v.round() as i64)
+                        } else {
+                            serde_json::json!(v.round() as u64)
+                        });
                     });
                     sb.upcast()
                 }
                 serde_json::Value::Array(a) if a.len() == 4 => {
-                    let c: Vec<f32> = a.iter().map(|v| v.as_u64().unwrap_or(0) as f32 / 255.0).collect();
-                    let btn = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::builder().with_alpha(true).build()));
+                    let c: Vec<f32> = a
+                        .iter()
+                        .map(|v| v.as_u64().unwrap_or(0) as f32 / 255.0)
+                        .collect();
+                    let btn = gtk::ColorDialogButton::new(Some(
+                        gtk::ColorDialog::builder().with_alpha(true).build(),
+                    ));
                     btn.set_rgba(&gdk::RGBA::new(c[0], c[1], c[2], c[3]));
                     btn.set_halign(gtk::Align::Start);
                     btn.connect_rgba_notify(move |b| {
                         let c = b.rgba();
                         let q = |f: f32| (f * 255.0).round().clamp(0.0, 255.0) as u64;
-                        set(serde_json::json!([q(c.red()), q(c.green()), q(c.blue()), q(c.alpha())]));
+                        set(serde_json::json!([
+                            q(c.red()),
+                            q(c.green()),
+                            q(c.blue()),
+                            q(c.alpha())
+                        ]));
                     });
                     btn.upcast()
                 }
@@ -1509,7 +2006,9 @@ mod ui {
                     let names: Vec<&str> = Anchor::ALL.iter().map(|a| a.name()).collect();
                     let dd = gtk::DropDown::from_strings(&names);
                     dd.set_selected(names.iter().position(|n| n == s).unwrap_or(8) as u32);
-                    dd.connect_selected_notify(move |d| set(Anchor::ALL[(d.selected() as usize).min(8)].name().into()));
+                    dd.connect_selected_notify(move |d| {
+                        set(Anchor::ALL[(d.selected() as usize).min(8)].name().into())
+                    });
                     dd.upcast()
                 }
                 serde_json::Value::String(s) => {
@@ -1522,14 +2021,21 @@ mod ui {
                         b.add_css_class("linked");
                         b.append(&entry);
                         let browse = gtk::Button::from_icon_name("document-open-symbolic");
-                        browse.connect_clicked(glib::clone!(#[weak] entry, #[weak] ui, move |_| {
-                            let dlg = gtk::FileDialog::builder().title("Watermark image").build();
-                            dlg.open(Some(&ui.window), gtk::gio::Cancellable::NONE, move |r| {
-                                if let Some(p) = r.ok().and_then(|f| f.path()) {
-                                    entry.set_text(&p.to_string_lossy());
-                                }
-                            });
-                        }));
+                        browse.connect_clicked(glib::clone!(
+                            #[weak]
+                            entry,
+                            #[weak]
+                            ui,
+                            move |_| {
+                                let dlg =
+                                    gtk::FileDialog::builder().title("Watermark image").build();
+                                dlg.open(Some(&ui.window), gtk::gio::Cancellable::NONE, move |r| {
+                                    if let Some(p) = r.ok().and_then(|f| f.path()) {
+                                        entry.set_text(&p.to_string_lossy());
+                                    }
+                                });
+                            }
+                        ));
                         b.append(&browse);
                         b.upcast()
                     } else {
@@ -1554,25 +2060,43 @@ mod ui {
         }
         let gen_ = ui.generation.get() + 1;
         ui.generation.set(gen_);
-        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(120), glib::clone!(#[weak] ui, move || {
-            ui.pending.borrow_mut().take();
-            let img = ui.img.clone();
-            let preset = ui.preset.borrow().clone();
-            let (tx, rx) = async_channel::bounded(1);
-            ui.status.set_text("Rendering…");
-            std::thread::spawn(move || {
-                let t = std::time::Instant::now();
-                let out = apply(&img, &preset);
-                let _ = tx.send_blocking((out, t.elapsed()));
-            });
-            glib::spawn_future_local(glib::clone!(#[weak] ui, async move {
-                if let Ok((out, took)) = rx.recv().await {
-                    if ui.generation.get() != gen_ { return; }
-                    ui.status.set_text(&format!("{} × {} px · rendered in {} ms", out.width(), out.height(), took.as_millis()));
-                    ui.picture.set_paintable(Some(&to_texture(&out)));
+        let id = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(120),
+            glib::clone!(
+                #[weak]
+                ui,
+                move || {
+                    ui.pending.borrow_mut().take();
+                    let img = ui.img.clone();
+                    let preset = ui.preset.borrow().clone();
+                    let (tx, rx) = async_channel::bounded(1);
+                    ui.status.set_text("Rendering…");
+                    std::thread::spawn(move || {
+                        let t = std::time::Instant::now();
+                        let out = apply(&img, &preset);
+                        let _ = tx.send_blocking((out, t.elapsed()));
+                    });
+                    glib::spawn_future_local(glib::clone!(
+                        #[weak]
+                        ui,
+                        async move {
+                            if let Ok((out, took)) = rx.recv().await {
+                                if ui.generation.get() != gen_ {
+                                    return;
+                                }
+                                ui.status.set_text(&format!(
+                                    "{} × {} px · rendered in {} ms",
+                                    out.width(),
+                                    out.height(),
+                                    took.as_millis()
+                                ));
+                                ui.picture.set_paintable(Some(&to_texture(&out)));
+                            }
+                        }
+                    ));
                 }
-            }));
-        }));
+            ),
+        );
         *ui.pending.borrow_mut() = Some(id);
     }
 }
@@ -1586,7 +2110,10 @@ mod tests {
     }
 
     fn preset(effects: Vec<Effect>) -> EffectsPreset {
-        EffectsPreset { name: "t".into(), effects: effects.into_iter().map(EffectItem::new).collect() }
+        EffectsPreset {
+            name: "t".into(),
+            effects: effects.into_iter().map(EffectItem::new).collect(),
+        }
     }
 
     #[test]
@@ -1611,46 +2138,107 @@ mod tests {
     #[test]
     fn color_ops() {
         let img = solid(2, 2, [10, 20, 30, 255]);
-        assert_eq!(apply_effect(&img, &Effect::Invert).get_pixel(0, 0).0, [245, 235, 225, 255]);
+        assert_eq!(
+            apply_effect(&img, &Effect::Invert).get_pixel(0, 0).0,
+            [245, 235, 225, 255]
+        );
         let g = apply_effect(&img, &Effect::Grayscale);
         let p = g.get_pixel(1, 1);
         assert!(p[0] == p[1] && p[1] == p[2]);
-        let b = apply_effect(&solid(1, 1, [100, 100, 100, 255]), &Effect::Brightness { amount: 100.0 });
+        let b = apply_effect(
+            &solid(1, 1, [100, 100, 100, 255]),
+            &Effect::Brightness { amount: 100.0 },
+        );
         assert_eq!(b.get_pixel(0, 0).0, [255, 255, 255, 255]);
-        let s = apply_effect(&solid(1, 1, [200, 50, 50, 255]), &Effect::Saturation { amount: -100.0 });
+        let s = apply_effect(
+            &solid(1, 1, [200, 50, 50, 255]),
+            &Effect::Saturation { amount: -100.0 },
+        );
         let p = s.get_pixel(0, 0);
         assert!(p[0] == p[1] && p[1] == p[2]);
-        let g = apply_effect(&solid(1, 1, [128, 128, 128, 255]), &Effect::Gamma { gamma: 1.0 });
+        let g = apply_effect(
+            &solid(1, 1, [128, 128, 128, 255]),
+            &Effect::Gamma { gamma: 1.0 },
+        );
         assert_eq!(g.get_pixel(0, 0)[0], 128);
     }
 
     #[test]
     fn geometry_effects() {
         let img = solid(10, 6, [255, 0, 0, 255]);
-        assert_eq!(apply_effect(&img, &Effect::Scale { percent: 50.0 }).dimensions(), (5, 3));
-        let c = Effect::Canvas { left: 1, top: 2, right: 3, bottom: 4, color: [0, 0, 0, 255] };
+        assert_eq!(
+            apply_effect(&img, &Effect::Scale { percent: 50.0 }).dimensions(),
+            (5, 3)
+        );
+        let c = Effect::Canvas {
+            left: 1,
+            top: 2,
+            right: 3,
+            bottom: 4,
+            color: [0, 0, 0, 255],
+        };
         assert_eq!(apply_effect(&img, &c).dimensions(), (14, 12));
-        let c = Effect::Crop { left: 1, top: 1, right: 2, bottom: 2 };
+        let c = Effect::Crop {
+            left: 1,
+            top: 1,
+            right: 2,
+            bottom: 2,
+        };
         assert_eq!(apply_effect(&img, &c).dimensions(), (7, 3));
-        let r = Effect::Rotate { degrees: 90.0, expand: true, background: [0; 4] };
+        let r = Effect::Rotate {
+            degrees: 90.0,
+            expand: true,
+            background: [0; 4],
+        };
         assert_eq!(apply_effect(&img, &r).dimensions(), (6, 10));
-        let r = Effect::Rotate { degrees: 45.0, expand: false, background: [0; 4] };
+        let r = Effect::Rotate {
+            degrees: 45.0,
+            expand: false,
+            background: [0; 4],
+        };
         assert_eq!(apply_effect(&img, &r).dimensions(), (10, 6));
-        let b = Effect::Border { color: [0, 0, 255, 255], size: 2, inside: false, dashed: false };
+        let b = Effect::Border {
+            color: [0, 0, 255, 255],
+            size: 2,
+            inside: false,
+            dashed: false,
+        };
         let o = apply_effect(&img, &b);
         assert_eq!(o.dimensions(), (14, 10));
         assert_eq!(o.get_pixel(0, 0).0, [0, 0, 255, 255]);
         assert_eq!(o.get_pixel(5, 5).0, [255, 0, 0, 255]);
-        let b = Effect::Border { color: [0, 0, 255, 255], size: 1, inside: true, dashed: false };
+        let b = Effect::Border {
+            color: [0, 0, 255, 255],
+            size: 1,
+            inside: true,
+            dashed: false,
+        };
         let o = apply_effect(&img, &b);
         assert_eq!(o.dimensions(), (10, 6));
         assert_eq!(o.get_pixel(9, 5).0, [0, 0, 255, 255]);
-        let o = apply_effect(&img, &Effect::Outline { color: [0, 255, 0, 255], size: 3 });
+        let o = apply_effect(
+            &img,
+            &Effect::Outline {
+                color: [0, 255, 0, 255],
+                size: 3,
+            },
+        );
         assert_eq!(o.dimensions(), (16, 12));
         assert_eq!(o.get_pixel(0, 0).0, [0, 255, 0, 255]);
-        let r = Effect::Reflection { percentage: 50, opacity_start: 0.5, opacity_end: 0.0, offset: 1 };
+        let r = Effect::Reflection {
+            percentage: 50,
+            opacity_start: 0.5,
+            opacity_end: 0.0,
+            offset: 1,
+        };
         assert_eq!(apply_effect(&img, &r).dimensions(), (10, 10));
-        let s = Effect::Shadow { opacity: 1.0, size: 2, offset_x: 3, offset_y: 0, color: [0, 0, 0, 255] };
+        let s = Effect::Shadow {
+            opacity: 1.0,
+            size: 2,
+            offset_x: 3,
+            offset_y: 0,
+            color: [0, 0, 0, 255],
+        };
         // shadow spans [-1, 17) horizontally, [-4, 10) vertically
         assert_eq!(apply_effect(&img, &s).dimensions(), (18, 14));
     }
@@ -1672,7 +2260,14 @@ mod tests {
         assert_eq!(img.get_pixel(19, 19)[3], 0);
         assert_eq!(img.get_pixel(10, 10)[3], 255);
         assert_eq!(img.get_pixel(10, 0)[3], 255);
-        let t = Effect::TornEdge { depth: 5, range: 4, top: false, right: false, bottom: true, left: false };
+        let t = Effect::TornEdge {
+            depth: 5,
+            range: 4,
+            top: false,
+            right: false,
+            bottom: true,
+            left: false,
+        };
         let o = apply_effect(&solid(20, 20, [1, 2, 3, 255]), &t);
         assert_eq!(o.get_pixel(10, 0)[3], 255);
         assert!((0..20).any(|x| o.get_pixel(x, 19)[3] == 0));
@@ -1701,12 +2296,18 @@ mod tests {
 
     #[test]
     fn anchors_and_dates() {
-        assert_eq!(Anchor::BottomRight.place((100, 50), (10, 10), 5, 5), (85, 35));
+        assert_eq!(
+            Anchor::BottomRight.place((100, 50), (10, 10), 5, 5),
+            (85, 35)
+        );
         assert_eq!(Anchor::Center.place((100, 50), (10, 10), 0, 0), (45, 20));
         assert_eq!(Anchor::TopLeft.place((100, 50), (10, 10), 2, 3), (2, 3));
         use chrono::TimeZone;
         let t = chrono::Utc.with_ymd_and_hms(2026, 3, 4, 5, 6, 7).unwrap();
-        assert_eq!(expand_date_placeholders("%y-%mo-%d %h:%mi:%s", t), "2026-03-04 05:06:07");
+        assert_eq!(
+            expand_date_placeholders("%y-%mo-%d %h:%mi:%s", t),
+            "2026-03-04 05:06:07"
+        );
     }
 
     #[test]
@@ -1715,7 +2316,16 @@ mod tests {
         img.put_pixel(0, 0, Rgba([0, 0, 0, 0]));
         let mut s = to_surface(&img);
         assert_eq!(from_surface(&mut s), img);
-        let t = render_text("Hello", "Sans", 20.0, [255, 255, 255, 255], [0, 0, 0, 255], 4, 3).unwrap();
+        let t = render_text(
+            "Hello",
+            "Sans",
+            20.0,
+            [255, 255, 255, 255],
+            [0, 0, 0, 255],
+            4,
+            3,
+        )
+        .unwrap();
         assert!(t.width() > 30 && t.height() > 15);
         let o = apply_effect(
             &solid(200, 100, [0, 0, 255, 255]),
@@ -1738,7 +2348,10 @@ mod tests {
     #[test]
     fn beautify_and_background() {
         let img = solid(10, 10, [255, 255, 255, 255]);
-        let e = Effect::all_defaults().into_iter().find(|e| matches!(e, Effect::Beautify { .. })).unwrap();
+        let e = Effect::all_defaults()
+            .into_iter()
+            .find(|e| matches!(e, Effect::Beautify { .. }))
+            .unwrap();
         let o = apply_effect(&img, &e);
         assert_eq!(o.dimensions(), (106, 106));
         assert_eq!(o.get_pixel(0, 0)[3], 255);
@@ -1746,7 +2359,12 @@ mod tests {
         assert!(g.get_pixel(0, 0)[0] < 10 && g.get_pixel(99, 0)[0] > 245);
         let t = apply_effect(
             &RgbaImage::new(2, 2),
-            &Effect::Background { color: [9, 9, 9, 255], gradient: false, color2: [0; 4], angle: 0.0 },
+            &Effect::Background {
+                color: [9, 9, 9, 255],
+                gradient: false,
+                color2: [0; 4],
+                angle: 0.0,
+            },
         );
         assert_eq!(t.get_pixel(0, 0).0, [9, 9, 9, 255]);
     }

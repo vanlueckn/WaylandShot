@@ -58,28 +58,67 @@ pub fn rebuild(ed: &Rc<Editor>) {
 
 fn option_row(ed: &Rc<Editor>, opt: Opt, s: &Style) -> Option<gtk::Widget> {
     Some(match opt {
-        Opt::BorderColor => color_row(ed, "Border color", s.border_color, |s, c| s.border_color = c),
+        Opt::BorderColor => color_row(ed, "Border color", s.border_color, |s, c| {
+            s.border_color = c
+        }),
         Opt::FillColor => color_row(ed, "Fill color", s.fill_color, |s, c| s.fill_color = c),
         Opt::TextColor => color_row(ed, "Text color", s.text_color, |s, c| s.text_color = c),
-        Opt::HighlightColor => {
-            color_row(ed, "Highlight color", s.highlight_color, |s, c| s.highlight_color = c)
-        }
-        Opt::BorderSize => spin_row(ed, "Border size", s.border_size, 0.0, 100.0, 1.0, 0, |s, v| {
-            s.border_size = v
+        Opt::HighlightColor => color_row(ed, "Highlight color", s.highlight_color, |s, c| {
+            s.highlight_color = c
         }),
-        Opt::CornerRadius => spin_row(ed, "Corner radius", s.corner_radius, 0.0, 200.0, 1.0, 0, |s, v| {
-            s.corner_radius = v
-        }),
+        Opt::BorderSize => spin_row(
+            ed,
+            "Border size",
+            s.border_size,
+            0.0,
+            100.0,
+            1.0,
+            0,
+            |s, v| s.border_size = v,
+        ),
+        Opt::CornerRadius => spin_row(
+            ed,
+            "Corner radius",
+            s.corner_radius,
+            0.0,
+            200.0,
+            1.0,
+            0,
+            |s, v| s.corner_radius = v,
+        ),
         Opt::FontSize => spin_row(ed, "Text size", s.font_size, 4.0, 400.0, 1.0, 0, |s, v| {
             s.font_size = v
         }),
-        Opt::BlurRadius => spin_row(ed, "Blur radius", s.blur_radius, 1.0, 200.0, 1.0, 0, |s, v| {
-            s.blur_radius = v
-        }),
-        Opt::PixelSize => spin_row(ed, "Pixel size", s.pixel_size, 2.0, 200.0, 1.0, 0, |s, v| {
-            s.pixel_size = v
-        }),
-        Opt::Magnify => spin_row(ed, "Magnification", s.magnify, 1.0, 10.0, 0.25, 2, |s, v| s.magnify = v),
+        Opt::BlurRadius => spin_row(
+            ed,
+            "Blur radius",
+            s.blur_radius,
+            1.0,
+            200.0,
+            1.0,
+            0,
+            |s, v| s.blur_radius = v,
+        ),
+        Opt::PixelSize => spin_row(
+            ed,
+            "Pixel size",
+            s.pixel_size,
+            2.0,
+            200.0,
+            1.0,
+            0,
+            |s, v| s.pixel_size = v,
+        ),
+        Opt::Magnify => spin_row(
+            ed,
+            "Magnification",
+            s.magnify,
+            1.0,
+            10.0,
+            0.25,
+            2,
+            |s, v| s.magnify = v,
+        ),
         Opt::SpotlightDim => spin_row(
             ed,
             "Dim (%)",
@@ -91,18 +130,28 @@ fn option_row(ed: &Rc<Editor>, opt: Opt, s: &Style) -> Option<gtk::Widget> {
             |s, v| s.spotlight_dim = v / 100.0,
         ),
         Opt::Shadow => switch_row(ed, "Shadow", s.shadow, |s, v| s.shadow = v),
-        Opt::SpotlightEllipse => {
-            switch_row(ed, "Ellipse", s.spotlight_ellipse, |s, v| s.spotlight_ellipse = v)
-        }
+        Opt::SpotlightEllipse => switch_row(ed, "Ellipse", s.spotlight_ellipse, |s, v| {
+            s.spotlight_ellipse = v
+        }),
         Opt::ArrowHead => {
             let labels: Vec<&str> = ArrowHead::ALL.iter().map(|a| a.label()).collect();
-            let idx = ArrowHead::ALL.iter().position(|a| *a == s.arrow_head).unwrap_or(0);
-            combo_row(ed, "Arrow head", &labels, idx, |s, i| s.arrow_head = ArrowHead::ALL[i])
+            let idx = ArrowHead::ALL
+                .iter()
+                .position(|a| *a == s.arrow_head)
+                .unwrap_or(0);
+            combo_row(ed, "Arrow head", &labels, idx, |s, i| {
+                s.arrow_head = ArrowHead::ALL[i]
+            })
         }
         Opt::StepStyle => {
             let labels: Vec<&str> = StepStyle::ALL.iter().map(|a| a.label()).collect();
-            let idx = StepStyle::ALL.iter().position(|a| *a == s.step_style).unwrap_or(0);
-            combo_row(ed, "Numbering", &labels, idx, |s, i| s.step_style = StepStyle::ALL[i])
+            let idx = StepStyle::ALL
+                .iter()
+                .position(|a| *a == s.step_style)
+                .unwrap_or(0);
+            combo_row(ed, "Numbering", &labels, idx, |s, i| {
+                s.step_style = StepStyle::ALL[i]
+            })
         }
         Opt::StepReset => {
             let next = ed.st.borrow().doc.next_step;
@@ -152,7 +201,10 @@ fn color_row(
     set: fn(&mut Style, Color),
 ) -> gtk::Widget {
     let row = adw::ActionRow::builder().title(title).build();
-    let dialog = gtk::ColorDialog::builder().with_alpha(true).modal(true).build();
+    let dialog = gtk::ColorDialog::builder()
+        .with_alpha(true)
+        .modal(true)
+        .build();
     let btn = gtk::ColorDialogButton::new(Some(dialog));
     btn.set_rgba(&color.to_gdk());
     btn.set_valign(gtk::Align::Center);
@@ -265,7 +317,10 @@ fn emoji_row(ed: &Rc<Editor>) -> gtk::Widget {
     });
     bx.append(&flow);
     bx.append(&entry);
-    let row = gtk::ListBoxRow::builder().activatable(false).child(&bx).build();
+    let row = gtk::ListBoxRow::builder()
+        .activatable(false)
+        .child(&bx)
+        .build();
     row.upcast()
 }
 
@@ -283,18 +338,42 @@ fn shape_actions(ed: &Rc<Editor>, kind: ShapeKind) -> gtk::Widget {
     };
     let order = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     order.add_css_class("linked");
-    order.append(&mk("go-top-symbolic", "ed.to-front", "Bring to front (Home)"));
-    order.append(&mk("go-up-symbolic", "ed.forward", "Bring forward (Page Up)"));
-    order.append(&mk("go-down-symbolic", "ed.backward", "Send backward (Page Down)"));
-    order.append(&mk("go-bottom-symbolic", "ed.to-back", "Send to back (End)"));
+    order.append(&mk(
+        "go-top-symbolic",
+        "ed.to-front",
+        "Bring to front (Home)",
+    ));
+    order.append(&mk(
+        "go-up-symbolic",
+        "ed.forward",
+        "Bring forward (Page Up)",
+    ));
+    order.append(&mk(
+        "go-down-symbolic",
+        "ed.backward",
+        "Send backward (Page Down)",
+    ));
+    order.append(&mk(
+        "go-bottom-symbolic",
+        "ed.to-back",
+        "Send to back (End)",
+    ));
     bx.append(&order);
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     bx.append(&spacer);
     if kind.is_text() {
-        bx.append(&mk("document-edit-symbolic", "ed.edit-text", "Edit text (double click, F2)"));
+        bx.append(&mk(
+            "document-edit-symbolic",
+            "ed.edit-text",
+            "Edit text (double click, F2)",
+        ));
     }
-    bx.append(&mk("edit-copy-symbolic", "ed.duplicate", "Duplicate (Ctrl+D)"));
+    bx.append(&mk(
+        "edit-copy-symbolic",
+        "ed.duplicate",
+        "Duplicate (Ctrl+D)",
+    ));
     let del = mk("user-trash-symbolic", "ed.delete", "Delete (Del)");
     del.add_css_class("destructive-action");
     bx.append(&del);
@@ -334,7 +413,9 @@ fn crop_group(ed: &Rc<Editor>, has_rect: bool) -> gtk::Widget {
 fn help_group() -> gtk::Widget {
     let group = adw::PreferencesGroup::new();
     group.set_title("Select and move");
-    group.set_description(Some("Click a shape to select it, drag to move, drag handles to resize."));
+    group.set_description(Some(
+        "Click a shape to select it, drag to move, drag handles to resize.",
+    ));
     let rows = [
         ("Delete", "Remove the selected shape"),
         ("Ctrl+D", "Duplicate"),

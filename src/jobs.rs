@@ -521,11 +521,13 @@ pub async fn run(job: Job, settings: TaskSettings, args: Vec<String>) {
         Job::ColorPicker => crate::tools::color::open_color_picker(&gtk_app, None),
         Job::ScreenColorPicker => {
             if let Some(c) = pick_screen_color().await {
-                let hex = crate::imgutil::hex(c);
-                crate::clipboard::set_text(&hex);
+                let fmt = app().config.borrow().app.screen_color_format;
+                let text = crate::tools::color::format_color(c, fmt);
+                crate::tools::color::add_recent(c);
+                crate::clipboard::set_text(&text);
                 notify::show(
                     "Color copied",
-                    &format!("{hex}  rgb({}, {}, {})", c[0], c[1], c[2]),
+                    &format!("{text}  ({})", crate::imgutil::hex(c)),
                     None,
                     ClickAction::None,
                 );

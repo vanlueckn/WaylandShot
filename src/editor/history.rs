@@ -48,7 +48,11 @@ impl Document {
 
     /// Topmost shape hit at `p`.
     pub fn hit(&self, p: Point, tol: f64) -> Option<u64> {
-        self.shapes.iter().rev().find(|s| s.hit(p, tol)).map(|s| s.id)
+        self.shapes
+            .iter()
+            .rev()
+            .find(|s| s.hit(p, tol))
+            .map(|s| s.id)
     }
 
     /// Render everything at original resolution.
@@ -58,12 +62,19 @@ impl Document {
 
     /// Crop the canvas to `r` (image pixels). Shapes stay editable and are shifted.
     pub fn crop(&mut self, r: Rect) -> bool {
-        let Some((x0, y0, x1, y1)) = render::clamp_rect(r, self.width() as i32, self.height() as i32)
+        let Some((x0, y0, x1, y1)) =
+            render::clamp_rect(r, self.width() as i32, self.height() as i32)
         else {
             return false;
         };
-        let img = imageops::crop_imm(&*self.base, x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32)
-            .to_image();
+        let img = imageops::crop_imm(
+            &*self.base,
+            x0 as u32,
+            y0 as u32,
+            (x1 - x0) as u32,
+            (y1 - y0) as u32,
+        )
+        .to_image();
         self.base = Rc::new(img);
         let d = Point::new(-(x0 as f64), -(y0 as f64));
         for s in &mut self.shapes {
@@ -118,7 +129,12 @@ pub fn auto_crop_bounds(img: &RgbaImage, tolerance: u8) -> Option<Rect> {
     if x0 == u32::MAX {
         return None;
     }
-    Some(Rect::new(x0 as f64, y0 as f64, (x1 - x0 + 1) as f64, (y1 - y0 + 1) as f64))
+    Some(Rect::new(
+        x0 as f64,
+        y0 as f64,
+        (x1 - x0 + 1) as f64,
+        (y1 - y0 + 1) as f64,
+    ))
 }
 
 pub struct History<T> {
@@ -217,7 +233,12 @@ mod tests {
 
     fn doc_with_rect() -> Document {
         let mut d = Document::new(RgbaImage::from_pixel(100, 80, Rgba([255, 255, 255, 255])));
-        let mut s = Shape::new(1, ShapeKind::Rectangle, Point::new(20.0, 20.0), Style::default_for(ShapeKind::Rectangle));
+        let mut s = Shape::new(
+            1,
+            ShapeKind::Rectangle,
+            Point::new(20.0, 20.0),
+            Style::default_for(ShapeKind::Rectangle),
+        );
         s.end = Point::new(40.0, 50.0);
         s.style.shadow = false;
         d.shapes.push(s);
@@ -269,7 +290,10 @@ mod tests {
                 img.put_pixel(x, y, Rgba([0, 0, 0, 255]));
             }
         }
-        assert_eq!(auto_crop_bounds(&img, 8), Some(Rect::new(10.0, 5.0, 10.0, 10.0)));
+        assert_eq!(
+            auto_crop_bounds(&img, 8),
+            Some(Rect::new(10.0, 5.0, 10.0, 10.0))
+        );
         let blank = RgbaImage::from_pixel(5, 5, Rgba([1, 2, 3, 255]));
         assert_eq!(auto_crop_bounds(&blank, 8), None);
     }
@@ -283,7 +307,12 @@ mod tests {
             }
         }
         let mut d = Document::new(img);
-        let mut s = Shape::new(1, ShapeKind::Blur, Point::new(10.0, 10.0), Style::default_for(ShapeKind::Blur));
+        let mut s = Shape::new(
+            1,
+            ShapeKind::Blur,
+            Point::new(10.0, 10.0),
+            Style::default_for(ShapeKind::Blur),
+        );
         s.end = Point::new(30.0, 30.0);
         s.style.blur_radius = 6.0;
         d.shapes.push(s);

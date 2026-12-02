@@ -900,6 +900,19 @@ pub fn open_app_settings(a: &App) {
         |c, v| c.capture_backend = v,
     ));
     capture.add(&g);
+    let g = group("Screen color picker", "");
+    let formats: Vec<_> = crate::tools::color::ColorFormat::ALL
+        .iter()
+        .map(|f| (*f, f.label()))
+        .collect();
+    g.add(&combo(
+        &s,
+        "Copy colour as",
+        &formats,
+        |c| c.screen_color_format,
+        |c, v| c.screen_color_format = v,
+    ));
+    capture.add(&g);
     let g = group("Hotkeys", "");
     g.add(&switch(
         &s,

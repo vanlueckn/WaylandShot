@@ -11,10 +11,10 @@ mod nextcloud;
 mod onedrive;
 mod putio;
 
+use crate::upload::Service;
 use crate::upload::oauth::{self, OAuthEndpoints};
 use crate::upload::{Category, Field, SettingsExt, UploadContext};
-use crate::upload::Service;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use rand::Rng;
 use reqwest::blocking::{Body, RequestBuilder};
 use serde_json::Value;
@@ -40,13 +40,18 @@ pub(crate) fn expand_pattern(pattern: &str) -> String {
     expand_pattern_at(pattern, chrono::Local::now())
 }
 
-pub(crate) fn expand_pattern_at<Tz: chrono::TimeZone>(pattern: &str, now: chrono::DateTime<Tz>) -> String
+pub(crate) fn expand_pattern_at<Tz: chrono::TimeZone>(
+    pattern: &str,
+    now: chrono::DateTime<Tz>,
+) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
     // Longest tokens first so `%mon` wins over `%mo`.
-    const TOKENS: &[&str] =
-        &["guid", "unix", "mon2", "mon", "yy", "mo", "ms", "mi", "pm", "w2", "ra", "rn", "y", "d", "h", "s", "w"];
+    const TOKENS: &[&str] = &[
+        "guid", "unix", "mon2", "mon", "yy", "mo", "ms", "mi", "pm", "w2", "ra", "rn", "y", "d",
+        "h", "s", "w",
+    ];
     let mut out = String::with_capacity(pattern.len() + 16);
     let mut rest = pattern;
     while let Some(pos) = rest.find('%') {
@@ -60,13 +65,13 @@ where
         let mut tail = &after[tok.len()..];
         // Optional repeat count for random tokens: %ra{10}
         let mut count = 1usize;
-        if matches!(*tok, "ra" | "rn") && tail.starts_with('{') {
-            if let Some(end) = tail.find('}') {
-                if let Ok(n) = tail[1..end].parse::<usize>() {
-                    count = n.clamp(1, 256);
-                    tail = &tail[end + 1..];
-                }
-            }
+        if matches!(*tok, "ra" | "rn")
+            && tail.starts_with('{')
+            && let Some(end) = tail.find('}')
+            && let Ok(n) = tail[1..end].parse::<usize>()
+        {
+            count = n.clamp(1, 256);
+            tail = &tail[end + 1..];
         }
         let mut rng = rand::thread_rng();
         let v = match *tok {
@@ -87,9 +92,13 @@ where
             "guid" => uuid::Uuid::new_v4().to_string(),
             "ra" => {
                 const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-                (0..count).map(|_| A[rng.gen_range(0..A.len())] as char).collect()
+                (0..count)
+                    .map(|_| A[rng.gen_range(0..A.len())] as char)
+                    .collect()
             }
-            "rn" => (0..count).map(|_| char::from(b'0' + rng.gen_range(0..10u8))).collect(),
+            "rn" => (0..count)
+                .map(|_| char::from(b'0' + rng.gen_range(0..10u8)))
+                .collect(),
             _ => unreachable!(),
         };
         out.push_str(&v);
@@ -112,11 +121,18 @@ pub(crate) fn join_path(parts: &[&str]) -> String {
 
 /// Percent-encode each segment of a '/'-separated path.
 pub(crate) fn encode_path(path: &str) -> String {
-    path.split('/').map(|s| urlencoding::encode(s).into_owned()).collect::<Vec<_>>().join("/")
+    path.split('/')
+        .map(|s| urlencoding::encode(s).into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Common OAuth settings fields (client id/secret, redirect port, login/logout buttons).
-pub(crate) fn oauth_fields(client_help: &'static str, default_port: i64, port_help: &'static str) -> Vec<Field> {
+pub(crate) fn oauth_fields(
+    client_help: &'static str,
+    default_port: i64,
+    port_help: &'static str,
+) -> Vec<Field> {
     vec![
         Field::text("client_id", "Client ID", "").help(client_help),
         Field::password("client_secret", "Client secret"),
@@ -156,8 +172,12 @@ pub(crate) fn send_raw(rb: RequestBuilder) -> Result<(u16, String, reqwest::head
 }
 
 pub(crate) fn parse_json(text: &str) -> Result<Value> {
-    serde_json::from_str(text)
-        .with_context(|| format!("invalid JSON response: {}", crate::upload::http::truncate(text, 300)))
+    serde_json::from_str(text).with_context(|| {
+        format!(
+            "invalid JSON response: {}",
+            crate::upload::http::truncate(text, 300)
+        )
+    })
 }
 
 /// Reader over one chunk of a larger upload that reports overall progress.
@@ -171,18 +191,27 @@ struct ChunkReader {
 impl Read for ChunkReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.ctx.is_cancelled() {
-            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "upload cancelled"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "upload cancelled",
+            ));
         }
         let len = buf.len().min(64 * 1024);
         let n = self.data.read(&mut buf[..len])?;
-        self.ctx.report(self.base + self.data.position(), self.total);
+        self.ctx
+            .report(self.base + self.data.position(), self.total);
         Ok(n)
     }
 }
 
 /// Body for a chunk at `base` of a `total`-byte upload, with progress reporting.
 pub(crate) fn chunk_body(chunk: &[u8], base: u64, total: u64, ctx: &UploadContext) -> Body {
-    let reader = ChunkReader { data: std::io::Cursor::new(chunk.to_vec()), base, total, ctx: ctx.clone() };
+    let reader = ChunkReader {
+        data: std::io::Cursor::new(chunk.to_vec()),
+        base,
+        total,
+        ctx: ctx.clone(),
+    };
     Body::sized(reader, chunk.len() as u64)
 }
 
@@ -202,7 +231,10 @@ mod tests {
     fn pattern_tokens() {
         let t = chrono::Utc.with_ymd_and_hms(2024, 3, 7, 9, 5, 2).unwrap();
         assert_eq!(expand_pattern_at("/Shots/%y/%mo", t), "/Shots/2024/03");
-        assert_eq!(expand_pattern_at("%yy-%d_%h%mi%s %mon %mon2", t), "24-07_090502 March Mar");
+        assert_eq!(
+            expand_pattern_at("%yy-%d_%h%mi%s %mon %mon2", t),
+            "24-07_090502 March Mar"
+        );
         assert_eq!(expand_pattern_at("100%", t), "100%");
         assert_eq!(expand_pattern_at("%x%y", t), "%x2024");
         let r = expand_pattern_at("a%ra{8}b%rn{3}c", t);

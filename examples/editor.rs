@@ -75,7 +75,10 @@ fn main() {
         if let Ok(out) = std::env::var("EDITOR_SNAPSHOT") {
             let app = app.clone();
             gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
-                if let Some(win) = app.active_window().or_else(|| app.windows().into_iter().next()) {
+                if let Some(win) = app
+                    .active_window()
+                    .or_else(|| app.windows().into_iter().next())
+                {
                     snapshot(&win, &out);
                 }
                 app.quit();
@@ -94,7 +97,9 @@ fn snapshot(win: &gtk::Window, out: &str) {
         eprintln!("snapshot: empty render node");
         return;
     };
-    let Some(renderer) = win.renderer() else { return };
+    let Some(renderer) = win.renderer() else {
+        return;
+    };
     let tex = renderer.render_texture(&node, None);
     match tex.save_to_png(out) {
         Ok(()) => println!("snapshot saved to {out}"),

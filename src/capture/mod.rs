@@ -125,10 +125,10 @@ impl Screenshot {
 /// (GDK must be initialised, i.e. call from the GTK main thread).
 pub fn outputs() -> Vec<OutputInfo> {
     let comp = Compositor::detect();
-    if let Ok(o) = comp.outputs() {
-        if !o.is_empty() {
-            return o;
-        }
+    if let Ok(o) = comp.outputs()
+        && !o.is_empty()
+    {
+        return o;
     }
     gdk_outputs()
 }
@@ -211,15 +211,15 @@ pub fn capture_output(out: &OutputInfo, cursor: bool) -> Result<Screenshot> {
 pub fn active_output() -> Option<OutputInfo> {
     let outs = outputs();
     let comp = Compositor::detect();
-    if let Some(name) = comp.focused_output() {
-        if let Some(o) = outs.iter().find(|o| o.name == name) {
-            return Some(o.clone());
-        }
+    if let Some(name) = comp.focused_output()
+        && let Some(o) = outs.iter().find(|o| o.name == name)
+    {
+        return Some(o.clone());
     }
-    if let Some((x, y)) = comp.cursor_position() {
-        if let Some(o) = outs.iter().find(|o| o.rect.contains(x, y)) {
-            return Some(o.clone());
-        }
+    if let Some((x, y)) = comp.cursor_position()
+        && let Some(o) = outs.iter().find(|o| o.rect.contains(x, y))
+    {
+        return Some(o.clone());
     }
     outs.into_iter().next()
 }

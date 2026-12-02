@@ -27,6 +27,7 @@ pub fn to_surface(img: &RgbaImage) -> cairo::ImageSurface {
 }
 
 /// cairo ARGB32 → RGBA.
+#[cfg(test)]
 pub fn from_surface(surface: &mut cairo::ImageSurface) -> RgbaImage {
     surface.flush();
     let (w, h) = (surface.width() as u32, surface.height() as u32);

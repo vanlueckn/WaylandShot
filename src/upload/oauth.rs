@@ -212,11 +212,3 @@ pub fn access_token(cfg: &mut Value, token_url: &str) -> Result<String> {
     }
     Ok(cfg.str("access_token"))
 }
-
-pub fn status_text(cfg: &Value) -> String {
-    if cfg.str("access_token").is_empty() {
-        "Not logged in".into()
-    } else {
-        "Logged in".into()
-    }
-}

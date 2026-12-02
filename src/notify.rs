@@ -6,7 +6,6 @@ pub enum ClickAction {
     None,
     OpenUrl(String),
     OpenFile(PathBuf),
-    OpenFolder(PathBuf),
 }
 
 pub fn show(title: &str, body: &str, image: Option<&Path>, action: ClickAction) {
@@ -50,7 +49,6 @@ fn open_action(a: &ClickAction) {
         ClickAction::None => {}
         ClickAction::OpenUrl(u) => open_uri(u),
         ClickAction::OpenFile(p) => open_uri(&p.to_string_lossy()),
-        ClickAction::OpenFolder(p) => show_in_folder(p),
     }
 }
 

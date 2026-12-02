@@ -330,14 +330,14 @@ pub fn builtin_services() -> &'static [Box<dyn Service>] {
 /// Resolved destination: either a built-in service or a custom uploader.
 pub enum Resolved<'a> {
     Builtin(&'a dyn Service),
-    Custom(custom::CustomUploaderService),
+    Custom(Box<custom::CustomUploaderService>),
 }
 
 impl Resolved<'_> {
     pub fn service(&self) -> &dyn Service {
         match self {
             Resolved::Builtin(s) => *s,
-            Resolved::Custom(c) => c,
+            Resolved::Custom(c) => c.as_ref(),
         }
     }
 }
@@ -346,7 +346,7 @@ pub fn resolve<'a>(id: &str, cfg: &UploadersConfig) -> Option<Resolved<'a>> {
     if let Some(name) = id.strip_prefix("custom:") {
         return cfg
             .custom(name)
-            .map(|c| Resolved::Custom(custom::CustomUploaderService::new(c.clone())));
+            .map(|c| Resolved::Custom(Box::new(custom::CustomUploaderService::new(c.clone()))));
     }
     builtin_services()
         .iter()

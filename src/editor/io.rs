@@ -35,7 +35,9 @@ pub fn write_image(img: RgbaImage, path: &Path) -> anyhow::Result<PathBuf> {
     let dynimg = DynamicImage::ImageRgba8(img);
     match fmt {
         // No alpha in JPEG.
-        ImageFormat::Jpeg => DynamicImage::ImageRgb8(dynimg.to_rgb8()).save_with_format(&path, fmt)?,
+        ImageFormat::Jpeg => {
+            DynamicImage::ImageRgb8(dynimg.to_rgb8()).save_with_format(&path, fmt)?
+        }
         _ => dynimg.save_with_format(&path, fmt)?,
     }
     Ok(path)
@@ -106,16 +108,18 @@ pub fn save_as(ed: &Rc<Editor>) {
             if let Some(dir) = dirs::picture_dir() {
                 dialog.set_initial_folder(Some(&gio::File::for_path(dir)));
             }
-            let name = chrono::Local::now().format("Screenshot_%Y-%m-%d_%H-%M-%S.png").to_string();
+            let name = chrono::Local::now()
+                .format("Screenshot_%Y-%m-%d_%H-%M-%S.png")
+                .to_string();
             dialog.set_initial_name(Some(&name));
         }
     }
     let w = Rc::downgrade(ed);
     dialog.save(Some(&ed.window), gio::Cancellable::NONE, move |res| {
-        if let Ok(file) = res {
-            if let Some(path) = file.path() {
-                with(&w, |ed| save_to(ed, &path));
-            }
+        if let Ok(file) = res
+            && let Some(path) = file.path()
+        {
+            with(&w, |ed| save_to(ed, &path));
         }
     });
 }
@@ -189,7 +193,9 @@ pub fn insert_from_file(ed: &Rc<Editor>) {
     let filter = gtk::FileFilter::new();
     filter.set_name(Some("Images"));
     filter.add_pixbuf_formats();
-    for p in ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif", "*.tif", "*.tiff", "*.ico"] {
+    for p in [
+        "*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif", "*.tif", "*.tiff", "*.ico",
+    ] {
         filter.add_pattern(p);
     }
     let filters = gio::ListStore::new::<gtk::FileFilter>();
@@ -213,15 +219,17 @@ pub fn insert_from_file(ed: &Rc<Editor>) {
 
 pub fn insert_from_clipboard(ed: &Rc<Editor>) {
     let w = Rc::downgrade(ed);
-    ed.canvas.clipboard().read_texture_async(gio::Cancellable::NONE, move |res| {
-        with(&w, |ed| match res {
-            Ok(Some(tex)) => match rgba_from_texture(&tex) {
-                Some(img) => ed.insert_image(img),
-                None => ed.toast("Could not read the clipboard image"),
-            },
-            _ => ed.toast("The clipboard does not contain an image"),
+    ed.canvas
+        .clipboard()
+        .read_texture_async(gio::Cancellable::NONE, move |res| {
+            with(&w, |ed| match res {
+                Ok(Some(tex)) => match rgba_from_texture(&tex) {
+                    Some(img) => ed.insert_image(img),
+                    None => ed.toast("Could not read the clipboard image"),
+                },
+                _ => ed.toast("The clipboard does not contain an image"),
+            });
         });
-    });
 }
 
 fn spin(min: f64, max: f64, value: f64) -> gtk::SpinButton {
@@ -247,7 +255,8 @@ pub fn pad_dialog(ed: &Rc<Editor>) {
     let row = adw::ActionRow::builder().title("Padding (px)").build();
     row.add_suffix(&size);
     list.append(&row);
-    let color_btn = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::builder().with_alpha(true).build()));
+    let color_btn =
+        gtk::ColorDialogButton::new(Some(gtk::ColorDialog::builder().with_alpha(true).build()));
     color_btn.set_rgba(&color.to_gdk());
     color_btn.set_valign(gtk::Align::Center);
     let row = adw::ActionRow::builder().title("Background").build();
@@ -282,7 +291,10 @@ pub fn resize_dialog(ed: &Rc<Editor>) {
     list.set_selection_mode(gtk::SelectionMode::None);
     let width = spin(1.0, 30000.0, w0);
     let height = spin(1.0, 30000.0, h0);
-    let keep = gtk::Switch::builder().active(true).valign(gtk::Align::Center).build();
+    let keep = gtk::Switch::builder()
+        .active(true)
+        .valign(gtk::Align::Center)
+        .build();
     for (title, widget) in [
         ("Width (px)", width.clone().upcast::<gtk::Widget>()),
         ("Height (px)", height.clone().upcast()),
@@ -339,10 +351,19 @@ mod tests {
     fn formats_by_extension() {
         let (p, f) = output_path_and_format(Path::new("/tmp/a.JPG"));
         assert_eq!((p.to_str().unwrap(), f), ("/tmp/a.JPG", ImageFormat::Jpeg));
-        assert_eq!(output_path_and_format(Path::new("x.webp")).1, ImageFormat::WebP);
-        assert_eq!(output_path_and_format(Path::new("x.bmp")).1, ImageFormat::Bmp);
+        assert_eq!(
+            output_path_and_format(Path::new("x.webp")).1,
+            ImageFormat::WebP
+        );
+        assert_eq!(
+            output_path_and_format(Path::new("x.bmp")).1,
+            ImageFormat::Bmp
+        );
         let (p, f) = output_path_and_format(Path::new("/tmp/noext"));
-        assert_eq!((p.to_str().unwrap(), f), ("/tmp/noext.png", ImageFormat::Png));
+        assert_eq!(
+            (p.to_str().unwrap(), f),
+            ("/tmp/noext.png", ImageFormat::Png)
+        );
     }
 
     #[test]

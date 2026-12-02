@@ -77,3 +77,8 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+[lints.clippy]
+# GTK callback holders (Rc<RefCell<Option<Box<dyn Fn(..)>>>>) trip this constantly.
+type_complexity = "allow"
+too_many_arguments = "allow"

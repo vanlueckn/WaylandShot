@@ -273,10 +273,10 @@ fn hypr_visible_windows() -> Result<Vec<WindowInfo>> {
         if let Some(id) = m["activeWorkspace"]["id"].as_i64() {
             active_ws.push(id);
         }
-        if let Some(id) = m["specialWorkspace"]["id"].as_i64() {
-            if id != 0 {
-                active_ws.push(id);
-            }
+        if let Some(id) = m["specialWorkspace"]["id"].as_i64()
+            && id != 0
+        {
+            active_ws.push(id);
         }
     }
     let clients = hyprctl("j/clients")?;

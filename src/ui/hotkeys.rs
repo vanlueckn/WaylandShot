@@ -307,7 +307,7 @@ fn config_dialog(a: &App) {
     win.present();
 }
 
-pub fn open(a: &App) {
+pub fn open(_a: &App) {
     let win = adw::PreferencesDialog::builder()
         .title("Hotkey settings")
         .content_width(720)

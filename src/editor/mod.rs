@@ -63,6 +63,10 @@ pub fn run_selftest(app: &adw::Application, image: RgbaImage) -> bool {
         println!("[{}] {name}", if *passed { " ok " } else { "FAIL" });
         ok &= passed;
     }
-    println!("{} / {} checks passed", results.iter().filter(|r| r.1).count(), results.len());
+    println!(
+        "{} / {} checks passed",
+        results.iter().filter(|r| r.1).count(),
+        results.len()
+    );
     ok
 }

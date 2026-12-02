@@ -116,10 +116,8 @@ impl App {
                 changed = true;
             }
         }
-        if changed {
-            if let Err(e) = cfg.save_uploaders() {
-                log::error!("Saving uploader settings failed: {e}");
-            }
+        if changed && let Err(e) = cfg.save_uploaders() {
+            log::error!("Saving uploader settings failed: {e}");
         }
     }
 
@@ -393,7 +391,7 @@ pub fn run() -> glib::ExitCode {
         if state.config.borrow().app.register_portal_shortcuts {
             crate::hotkeys::register_portal(&state.config.borrow().hotkeys);
         }
-        let _ = crate::history::trim(state.config.borrow().app.history_max_items);
+        crate::history::trim(state.config.borrow().app.history_max_items);
     });
 
     gtk_app.connect_command_line(|_, cmdline| {
@@ -434,6 +432,40 @@ pub fn run() -> glib::ExitCode {
     gtk_app.run()
 }
 
+/// Debug aid: periodically render every application window offscreen to
+/// `<dir>/<n>-<title>.png`. Works for windows on hidden workspaces, so the UI can be
+/// inspected without showing anything on the user's screen.
+fn debug_snapshots(gtk_app: &adw::Application, dir: PathBuf) {
+    let _ = std::fs::create_dir_all(&dir);
+    let gtk_app = gtk_app.downgrade();
+    glib::timeout_add_local(std::time::Duration::from_millis(1500), move || {
+        let Some(gtk_app) = gtk_app.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        for (i, win) in gtk_app.windows().iter().enumerate() {
+            if !win.is_visible() {
+                continue;
+            }
+            let (w, h) = (win.width(), win.height());
+            if w <= 0 || h <= 0 {
+                continue;
+            }
+            let paintable = gtk::WidgetPaintable::new(Some(win));
+            let snapshot = gtk::Snapshot::new();
+            paintable.snapshot(&snapshot, w as f64, h as f64);
+            let (Some(node), Some(renderer)) = (snapshot.to_node(), win.renderer()) else {
+                continue;
+            };
+            let tex = renderer.render_texture(node, None);
+            let title = win.title().map(|t| t.to_string()).unwrap_or_default();
+            let name =
+                crate::namepattern::sanitize_file_name(&format!("{i}-{title}")).replace(' ', "_");
+            let _ = tex.save_to_png(dir.join(format!("{name}.png")));
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,33 +502,4 @@ mod tests {
             Ok(Command::Import(vec![PathBuf::from("/d/x.sxcu")]))
         );
     }
-}
-
-/// Debug aid: periodically render every application window offscreen to
-/// `<dir>/<n>-<title>.png`. Works for windows on hidden workspaces, so the UI can be
-/// inspected without showing anything on the user's screen.
-fn debug_snapshots(gtk_app: &adw::Application, dir: PathBuf) {
-    let _ = std::fs::create_dir_all(&dir);
-    let gtk_app = gtk_app.downgrade();
-    glib::timeout_add_local(std::time::Duration::from_millis(1500), move || {
-        let Some(gtk_app) = gtk_app.upgrade() else { return glib::ControlFlow::Break };
-        for (i, win) in gtk_app.windows().iter().enumerate() {
-            if !win.is_visible() {
-                continue;
-            }
-            let (w, h) = (win.width(), win.height());
-            if w <= 0 || h <= 0 {
-                continue;
-            }
-            let paintable = gtk::WidgetPaintable::new(Some(win));
-            let snapshot = gtk::Snapshot::new();
-            paintable.snapshot(&snapshot, w as f64, h as f64);
-            let (Some(node), Some(renderer)) = (snapshot.to_node(), win.renderer()) else { continue };
-            let tex = renderer.render_texture(node, None);
-            let title = win.title().map(|t| t.to_string()).unwrap_or_default();
-            let name = crate::namepattern::sanitize_file_name(&format!("{i}-{title}")).replace(' ', "_");
-            let _ = tex.save_to_png(dir.join(format!("{name}.png")));
-        }
-        glib::ControlFlow::Continue
-    });
 }

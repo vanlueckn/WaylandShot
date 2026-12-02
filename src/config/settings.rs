@@ -33,6 +33,8 @@ pub struct ApplicationConfig {
     pub screenshots_folder: String,
     pub sub_folder_pattern: String,
     pub capture_backend: CaptureBackend,
+    /// Text format the screen colour picker copies to the clipboard.
+    pub screen_color_format: crate::tools::color::ColorFormat,
     pub show_tray: bool,
     pub tray_left_click: TrayClickAction,
     pub start_minimized: bool,
@@ -69,6 +71,7 @@ impl Default for ApplicationConfig {
                 .into_owned(),
             sub_folder_pattern: "%y-%mo".into(),
             capture_backend: CaptureBackend::Auto,
+            screen_color_format: Default::default(),
             show_tray: true,
             tray_left_click: TrayClickAction::RectangleRegion,
             start_minimized: false,

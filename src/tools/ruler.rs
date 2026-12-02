@@ -32,9 +32,19 @@ impl Measurement {
         let angle = if x0 == x1 && y0 == y1 {
             0.0
         } else {
-            ((-(y1 - y0)) as f64).atan2((x1 - x0) as f64).to_degrees().rem_euclid(360.0)
+            ((-(y1 - y0)) as f64)
+                .atan2((x1 - x0) as f64)
+                .to_degrees()
+                .rem_euclid(360.0)
         };
-        Measurement { x: x0.min(x1), y: y0.min(y1), width, height, diagonal, angle }
+        Measurement {
+            x: x0.min(x1),
+            y: y0.min(y1),
+            width,
+            height,
+            diagonal,
+            angle,
+        }
     }
 
     /// `WxH`, as copied with Ctrl+C.
@@ -81,7 +91,11 @@ impl Ui {
     }
 
     fn measurement(&self) -> Option<Measurement> {
-        Some(Measurement::between(self.start.get()?, self.end.get()?, self.scale()))
+        Some(Measurement::between(
+            self.start.get()?,
+            self.end.get()?,
+            self.scale(),
+        ))
     }
 
     fn copy(self: &Rc<Self>) {
@@ -100,7 +114,9 @@ impl Ui {
     }
 
     fn nudge(&self, dx: f64, dy: f64) {
-        let (Some(_), Some((x, y))) = (self.start.get(), self.end.get()) else { return };
+        let (Some(_), Some((x, y))) = (self.start.get(), self.end.get()) else {
+            return;
+        };
         let s = self.scale();
         self.end.set(Some((x + dx / s, y + dy / s)));
         self.copied.set(false);
@@ -117,7 +133,12 @@ impl Ui {
             _ => None,
         };
         if let Some((a, b)) = sel {
-            cr.rectangle(a.0.min(b.0), a.1.min(b.1), (b.0 - a.0).abs(), (b.1 - a.1).abs());
+            cr.rectangle(
+                a.0.min(b.0),
+                a.1.min(b.1),
+                (b.0 - a.0).abs(),
+                (b.1 - a.1).abs(),
+            );
         }
         let _ = cr.fill();
         cr.set_fill_rule(cairo::FillRule::Winding);
@@ -185,7 +206,15 @@ fn draw_ticks(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, scale: f64) {
     let step = 10.0 / scale;
     cr.set_line_width(1.0);
     cr.set_font_size(10.0);
-    let tick_len = |i: i64| if i % 10 == 0 { 12.0 } else if i % 5 == 0 { 8.0 } else { 4.0 };
+    let tick_len = |i: i64| {
+        if i % 10 == 0 {
+            12.0
+        } else if i % 5 == 0 {
+            8.0
+        } else {
+            4.0
+        }
+    };
     for horizontal in [true, false] {
         let len = if horizontal { w } else { h };
         let count = (len / step).floor() as i64;
@@ -290,7 +319,12 @@ pub fn open_ruler(app: &adw::Application, screenshot: Option<gdk::Texture>) {
         win.fullscreen();
     }
 
-    let area = gtk::DrawingArea::builder().hexpand(true).vexpand(true).can_focus(true).focusable(true).build();
+    let area = gtk::DrawingArea::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .can_focus(true)
+        .focusable(true)
+        .build();
     area.set_cursor_from_name(Some("crosshair"));
     let overlay = gtk::Overlay::new();
     let texture_width = screenshot.as_ref().map(|t| t.width());
@@ -357,10 +391,11 @@ pub fn open_ruler(app: &adw::Application, screenshot: Option<gdk::Texture>) {
     let w = weak.clone();
     drag.connect_drag_update(move |_, dx, dy| {
         if let Some(ui) = w.upgrade()
-            && let Some((sx, sy)) = ui.start.get() {
-                ui.end.set(Some((sx + dx, sy + dy)));
-                ui.area.queue_draw();
-            }
+            && let Some((sx, sy)) = ui.start.get()
+        {
+            ui.end.set(Some((sx + dx, sy + dy)));
+            ui.area.queue_draw();
+        }
     });
     let w = weak.clone();
     drag.connect_drag_end(move |_, _, _| {
@@ -374,15 +409,23 @@ pub fn open_ruler(app: &adw::Application, screenshot: Option<gdk::Texture>) {
     let keys = gtk::EventControllerKey::new();
     let w = weak.clone();
     keys.connect_key_pressed(move |_, key, _, state| {
-        let Some(ui) = w.upgrade() else { return glib::Propagation::Proceed };
-        let step = if state.contains(gdk::ModifierType::SHIFT_MASK) { 10.0 } else { 1.0 };
+        let Some(ui) = w.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let step = if state.contains(gdk::ModifierType::SHIFT_MASK) {
+            10.0
+        } else {
+            1.0
+        };
         match key {
             gdk::Key::Escape => {
                 if let Some(win) = ui.win.upgrade() {
                     win.close();
                 }
             }
-            gdk::Key::c | gdk::Key::C if state.contains(gdk::ModifierType::CONTROL_MASK) => ui.copy(),
+            gdk::Key::c | gdk::Key::C if state.contains(gdk::ModifierType::CONTROL_MASK) => {
+                ui.copy()
+            }
             gdk::Key::Left => ui.nudge(-step, 0.0),
             gdk::Key::Right => ui.nudge(step, 0.0),
             gdk::Key::Up => ui.nudge(0.0, -step),

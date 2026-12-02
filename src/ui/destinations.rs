@@ -265,7 +265,7 @@ fn test_service(
     .map(|r| r.best_url().to_string())
 }
 
-pub fn open(a: &App) {
+pub fn open(_a: &App) {
     let win = adw::PreferencesDialog::builder()
         .title("Destination settings")
         .content_width(760)
@@ -701,10 +701,9 @@ fn editor_page(
                     ),
                 )
                 .await
+                    && let Err(e) = std::fs::write(&p, item.to_json())
                 {
-                    if let Err(e) = std::fs::write(&p, item.to_json()) {
-                        crate::notify::error("Export failed", &e.to_string());
-                    }
+                    crate::notify::error("Export failed", &e.to_string());
                 }
             });
         });

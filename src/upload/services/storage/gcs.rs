@@ -1,10 +1,12 @@
 //! Google Cloud Storage via the JSON API (simple media upload) with OAuth 2.0.
 
-use super::{custom_url, custom_url_field, encode_path, path_fields, Target, CATS};
+use super::{CATS, Target, custom_url, custom_url_field, encode_path, path_fields};
 use crate::upload::http::{self, json_str};
 use crate::upload::oauth::{self, OAuthEndpoints};
-use crate::upload::{Category, Field, FileRequest, Service, SettingsExt, UploadContext, UploadResult};
-use anyhow::{bail, Result};
+use crate::upload::{
+    Category, Field, FileRequest, Service, SettingsExt, UploadContext, UploadResult,
+};
+use anyhow::{Result, bail};
 use serde_json::Value;
 
 pub struct Gcs;
@@ -22,11 +24,17 @@ const ENDPOINTS: OAuthEndpoints<'static> = OAuthEndpoints {
 
 /// Simple-upload endpoint for an object.
 pub(crate) fn upload_url(bucket: &str, object: &str, public: bool) -> String {
-    let mut u = url::Url::parse("https://storage.googleapis.com/upload/storage/v1/b/").expect("static url");
-    u.path_segments_mut().expect("base url").pop_if_empty().push(bucket).push("o");
+    let mut u =
+        url::Url::parse("https://storage.googleapis.com/upload/storage/v1/b/").expect("static url");
+    u.path_segments_mut()
+        .expect("base url")
+        .pop_if_empty()
+        .push(bucket)
+        .push("o");
     {
         let mut q = u.query_pairs_mut();
-        q.append_pair("uploadType", "media").append_pair("name", object);
+        q.append_pair("uploadType", "media")
+            .append_pair("name", object);
         if public {
             q.append_pair("predefinedAcl", "publicRead");
         }
@@ -35,13 +43,23 @@ pub(crate) fn upload_url(bucket: &str, object: &str, public: bool) -> String {
 }
 
 pub(crate) fn public_url(bucket: &str, object: &str) -> String {
-    format!("https://storage.googleapis.com/{}/{}", bucket, encode_path(object))
+    format!(
+        "https://storage.googleapis.com/{}/{}",
+        bucket,
+        encode_path(object)
+    )
 }
 
 impl Service for Gcs {
-    fn id(&self) -> &str { "gcs" }
-    fn name(&self) -> &str { "Google Cloud Storage" }
-    fn categories(&self) -> &[Category] { CATS }
+    fn id(&self) -> &str {
+        "gcs"
+    }
+    fn name(&self) -> &str {
+        "Google Cloud Storage"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
     fn fields(&self) -> Vec<Field> {
         let mut f = vec![
             Field::text("client_id", "OAuth client ID", "").help(
@@ -68,7 +86,12 @@ impl Service for Gcs {
             other => bail!("unknown action {other}"),
         }
     }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         let bucket = cfg.str("bucket").trim().to_string();
         if bucket.is_empty() {
             bail!("Google Cloud Storage: bucket is not set");
@@ -84,8 +107,12 @@ impl Service for Gcs {
         )?;
         let v: Value = serde_json::from_str(&response).unwrap_or(Value::Null);
         let name = json_str(&v, "name").unwrap_or(object);
-        let url = custom_url(&cfg.str("custom_url"), &name).unwrap_or_else(|| public_url(&bucket, &name));
-        Ok(UploadResult { response, ..UploadResult::url(url) })
+        let url =
+            custom_url(&cfg.str("custom_url"), &name).unwrap_or_else(|| public_url(&bucket, &name));
+        Ok(UploadResult {
+            response,
+            ..UploadResult::url(url)
+        })
     }
 }
 
@@ -99,6 +126,9 @@ mod tests {
             upload_url("my-bucket", "shots/2024/a b.png", true),
             "https://storage.googleapis.com/upload/storage/v1/b/my-bucket/o?uploadType=media&name=shots%2F2024%2Fa+b.png&predefinedAcl=publicRead"
         );
-        assert_eq!(public_url("my-bucket", "shots/a b.png"), "https://storage.googleapis.com/my-bucket/shots/a%20b.png");
+        assert_eq!(
+            public_url("my-bucket", "shots/a b.png"),
+            "https://storage.googleapis.com/my-bucket/shots/a%20b.png"
+        );
     }
 }

@@ -1,9 +1,11 @@
 //! Azure Blob Storage (Put Blob, BlockBlob) with Shared Key authorization or a SAS token.
 
-use super::{custom_url, custom_url_field, encode_path, path_fields, Target, CATS};
+use super::{CATS, Target, custom_url, custom_url_field, encode_path, path_fields};
 use crate::upload::http;
-use crate::upload::{Category, Field, FileRequest, Service, SettingsExt, UploadContext, UploadResult};
-use anyhow::{bail, Context, Result};
+use crate::upload::{
+    Category, Field, FileRequest, Service, SettingsExt, UploadContext, UploadResult,
+};
+use anyhow::{Context, Result, bail};
 use base64::Engine;
 use hmac::{Hmac, Mac};
 use serde_json::Value;
@@ -29,13 +31,24 @@ pub(crate) struct SignInput<'a> {
 
 /// Shared Key string-to-sign for the Blob service (version 2015-02-21 and later).
 pub(crate) fn string_to_sign(i: &SignInput) -> String {
-    let length = if i.content_length == 0 { String::new() } else { i.content_length.to_string() };
-    let mut ms: Vec<(String, String)> =
-        i.ms_headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), v.trim().to_string())).collect();
+    let length = if i.content_length == 0 {
+        String::new()
+    } else {
+        i.content_length.to_string()
+    };
+    let mut ms: Vec<(String, String)> = i
+        .ms_headers
+        .iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
     ms.sort();
     let canonical_headers: String = ms.iter().map(|(k, v)| format!("{k}:{v}\n")).collect();
     let mut resource = format!("/{}{}", i.account, i.path);
-    let mut q: Vec<(String, &str)> = i.query.iter().map(|(k, v)| (k.to_ascii_lowercase(), *v)).collect();
+    let mut q: Vec<(String, &str)> = i
+        .query
+        .iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), *v))
+        .collect();
     q.sort();
     for (k, v) in q {
         resource.push_str(&format!("\n{k}:{v}"));
@@ -56,9 +69,15 @@ pub(crate) fn sign(account_key_b64: &str, sts: &str) -> Result<String> {
 }
 
 impl Service for Azure {
-    fn id(&self) -> &str { "azure" }
-    fn name(&self) -> &str { "Azure Blob Storage" }
-    fn categories(&self) -> &[Category] { CATS }
+    fn id(&self) -> &str {
+        "azure"
+    }
+    fn name(&self) -> &str {
+        "Azure Blob Storage"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
     fn fields(&self) -> Vec<Field> {
         let mut f = vec![
             Field::text("account", "Storage account name", ""),
@@ -79,13 +98,24 @@ impl Service for Azure {
             && !cfg.str("container").is_empty()
             && (!cfg.str("access_key").is_empty() || !cfg.str("sas_token").is_empty())
     }
-    fn upload_file(&self, cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn upload_file(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         if !self.is_configured(cfg) {
-            bail!("Azure Blob Storage: account, container and access key or SAS token are required");
+            bail!(
+                "Azure Blob Storage: account, container and access key or SAS token are required"
+            );
         }
         let account = cfg.str("account").trim().to_string();
         let container = cfg.str("container").trim().trim_matches('/').to_string();
-        let mut suffix = cfg.str("endpoint_suffix").trim().trim_matches('/').to_string();
+        let mut suffix = cfg
+            .str("endpoint_suffix")
+            .trim()
+            .trim_matches('/')
+            .to_string();
         if suffix.is_empty() {
             suffix = "blob.core.windows.net".into();
         }
@@ -95,8 +125,14 @@ impl Service for Azure {
         let sas = cfg.str("sas_token");
         let sas = sas.trim().trim_start_matches('?');
 
-        let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
-        let ms_headers = [("x-ms-blob-type", "BlockBlob"), ("x-ms-date", date.as_str()), ("x-ms-version", API_VERSION)];
+        let date = chrono::Utc::now()
+            .format("%a, %d %b %Y %H:%M:%S GMT")
+            .to_string();
+        let ms_headers = [
+            ("x-ms-blob-type", "BlockBlob"),
+            ("x-ms-date", date.as_str()),
+            ("x-ms-version", API_VERSION),
+        ];
         let mut rb = if sas.is_empty() {
             let sts = string_to_sign(&SignInput {
                 method: "PUT",
@@ -108,7 +144,9 @@ impl Service for Azure {
                 query: &[],
             });
             let sig = sign(&cfg.str("access_key"), &sts)?;
-            http::client().put(&blob_url).header("Authorization", format!("SharedKey {account}:{sig}"))
+            http::client()
+                .put(&blob_url)
+                .header("Authorization", format!("SharedKey {account}:{sig}"))
         } else {
             http::client().put(format!("{blob_url}?{sas}"))
         };
@@ -117,10 +155,14 @@ impl Service for Azure {
         }
         let response = http::send_text(
             // Content-Length comes from the sized body.
-            rb.header("Content-Type", &req.mime).body(http::body(req.data, ctx)),
+            rb.header("Content-Type", &req.mime)
+                .body(http::body(req.data, ctx)),
         )?;
         let url = custom_url(&cfg.str("custom_url"), &blob).unwrap_or(blob_url);
-        Ok(UploadResult { response, ..UploadResult::url(url) })
+        Ok(UploadResult {
+            response,
+            ..UploadResult::url(url)
+        })
     }
 }
 
@@ -168,8 +210,10 @@ mod tests {
         let key = base64::engine::general_purpose::STANDARD.encode(b"key");
         assert_eq!(
             sign(&key, "The quick brown fox jumps over the lazy dog").unwrap(),
-            base64::engine::general_purpose::STANDARD
-                .encode(hex::decode("f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8").unwrap())
+            base64::engine::general_purpose::STANDARD.encode(
+                hex::decode("f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")
+                    .unwrap()
+            )
         );
         assert!(sign("not base64!!", "x").is_err());
     }
