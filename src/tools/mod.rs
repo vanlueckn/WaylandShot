@@ -4,3 +4,11 @@
 
 pub mod effects;
 pub mod host;
+pub mod clipboard_viewer;
+pub mod color;
+pub mod hash;
+pub mod indexer;
+pub mod monitor_test;
+pub mod ocr;
+pub mod qr;
+pub mod ruler;
