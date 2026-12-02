@@ -4,3 +4,9 @@
 
 pub mod effects;
 pub mod host;
+pub mod combiner;
+pub mod image_viewer;
+pub mod pin;
+pub mod splitter;
+pub mod thumbnailer;
+pub mod video;
