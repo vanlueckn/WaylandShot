@@ -287,7 +287,11 @@ fn border_window(app: &adw::Application, rect: Rect) -> gtk::Window {
     });
     win.set_child(Some(&area));
     if let Some(m) = gdk_monitor_for(rect) {
-        win.set_monitor(Some(&m));
+        if gtk4_layer_shell::is_supported() {
+            win.set_monitor(Some(&m));
+        } else {
+            win.fullscreen_on_monitor(&m);
+        }
     }
     win.connect_realize(|w| {
         // Empty input region → all clicks pass through.
@@ -305,6 +309,11 @@ fn overlay_window(app: &adw::Application, namespace: &str) -> gtk::Window {
         .decorated(false)
         .build();
     win.add_css_class("ws-overlay");
+    if !gtk4_layer_shell::is_supported() {
+        win.set_title(Some("WaylandShot recording"));
+        win.set_focusable(false);
+        return win;
+    }
     win.init_layer_shell();
     win.set_layer(Layer::Overlay);
     for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
@@ -341,24 +350,30 @@ fn toolbar_window(app: &adw::Application, rect: Rect) -> (gtk::Window, gtk::Labe
         .application(app)
         .decorated(false)
         .build();
-    win.init_layer_shell();
-    win.set_layer(Layer::Overlay);
-    win.set_namespace(Some("waylandshot-recording-toolbar"));
-    win.set_keyboard_mode(KeyboardMode::None);
-    win.set_anchor(Edge::Top, true);
-    win.set_anchor(Edge::Left, true);
-    let mon = monitor_for(rect).unwrap_or_default();
-    if let Some(m) = gdk_monitor_for(rect) {
-        win.set_monitor(Some(&m));
-    }
-    let local_y = rect.y - mon.y;
-    let y = if local_y > 48 {
-        local_y - 44
+    if gtk4_layer_shell::is_supported() {
+        win.init_layer_shell();
+        win.set_layer(Layer::Overlay);
+        win.set_namespace(Some("waylandshot-recording-toolbar"));
+        win.set_keyboard_mode(KeyboardMode::None);
+        win.set_anchor(Edge::Top, true);
+        win.set_anchor(Edge::Left, true);
+        let mon = monitor_for(rect).unwrap_or_default();
+        if let Some(m) = gdk_monitor_for(rect) {
+            win.set_monitor(Some(&m));
+        }
+        let local_y = rect.y - mon.y;
+        let y = if local_y > 48 {
+            local_y - 44
+        } else {
+            (local_y + rect.h + 6).min(mon.h - 44).max(0)
+        };
+        win.set_margin(Edge::Top, y);
+        win.set_margin(Edge::Left, (rect.x - mon.x).max(0));
     } else {
-        (local_y + rect.h + 6).min(mon.h - 44).max(0)
-    };
-    win.set_margin(Edge::Top, y);
-    win.set_margin(Edge::Left, (rect.x - mon.x).max(0));
+        // No layer-shell (GNOME): a small regular window; the compositor places it.
+        win.set_title(Some("WaylandShot recording"));
+        win.set_resizable(false);
+    }
 
     let bx = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     bx.set_margin_start(8);

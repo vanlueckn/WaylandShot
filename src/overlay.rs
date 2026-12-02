@@ -186,15 +186,21 @@ fn build_window(
         .decorated(false)
         .build();
     win.add_css_class("ws-overlay");
-    win.init_layer_shell();
-    win.set_layer(Layer::Overlay);
-    win.set_monitor(Some(monitor));
-    for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
-        win.set_anchor(edge, true);
+    if gtk4_layer_shell::is_supported() {
+        win.init_layer_shell();
+        win.set_layer(Layer::Overlay);
+        win.set_monitor(Some(monitor));
+        for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+            win.set_anchor(edge, true);
+        }
+        win.set_exclusive_zone(-1);
+        win.set_keyboard_mode(KeyboardMode::Exclusive);
+        win.set_namespace(Some("waylandshot-selection"));
+    } else {
+        // GNOME (no wlr-layer-shell): a fullscreen undecorated toplevel per monitor.
+        win.set_title(Some("WaylandShot selection"));
+        win.fullscreen_on_monitor(monitor);
     }
-    win.set_exclusive_zone(-1);
-    win.set_keyboard_mode(KeyboardMode::Exclusive);
-    win.set_namespace(Some("waylandshot-selection"));
 
     // Pre-render this monitor's part of the frozen screenshot.
     let background: Option<(cairo::ImageSurface, f64)> =

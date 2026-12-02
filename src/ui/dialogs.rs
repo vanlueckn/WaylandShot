@@ -478,12 +478,17 @@ pub fn scrolling_controls(app: &App, auto: bool) -> Rc<Cell<bool>> {
         .application(&app.gtk)
         .decorated(false)
         .build();
-    win.init_layer_shell();
-    win.set_layer(Layer::Overlay);
-    win.set_namespace(Some("waylandshot-scrolling"));
-    win.set_keyboard_mode(KeyboardMode::None);
-    win.set_anchor(Edge::Bottom, true);
-    win.set_margin(Edge::Bottom, 24);
+    if gtk4_layer_shell::is_supported() {
+        win.init_layer_shell();
+        win.set_layer(Layer::Overlay);
+        win.set_namespace(Some("waylandshot-scrolling"));
+        win.set_keyboard_mode(KeyboardMode::None);
+        win.set_anchor(Edge::Bottom, true);
+        win.set_margin(Edge::Bottom, 24);
+    } else {
+        win.set_title(Some("WaylandShot scrolling capture"));
+        win.set_resizable(false);
+    }
     let bx = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     bx.set_margin_start(10);
     bx.set_margin_end(10);

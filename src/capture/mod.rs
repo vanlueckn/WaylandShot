@@ -242,8 +242,13 @@ pub fn capture_active_window(cursor: bool) -> Result<(Screenshot, Option<WindowI
         let area = Rect::new(0, 0, image.width() as i32, image.height() as i32);
         return Ok((Screenshot { image, area }, None));
     }
+    let hint = match comp {
+        Compositor::Gnome => ": install gnome-screenshot, or use region capture",
+        Compositor::Kde => ": install spectacle, or use region capture",
+        _ => "",
+    };
     bail!(
-        "Active window capture is not supported on this desktop ({})",
+        "Active window capture is not supported on this desktop ({}){hint}",
         comp.name()
     )
 }
