@@ -1,0 +1,455 @@
+//! Application state and GTK application lifecycle. WaylandShot runs as a single instance
+//! (GApplication): further `waylandshot <job>` invocations are forwarded to the running
+//! instance, which is how compositor key bindings trigger captures.
+
+use crate::config::{Config, HotkeySetting, Job, UploadersConfig};
+use crate::recorder::Recording;
+use crate::task::{TaskRef, glib_spawn};
+use adw::prelude::*;
+use gtk::{gio, glib};
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+pub struct App {
+    pub gtk: adw::Application,
+    pub config: RefCell<Config>,
+    pub tasks: RefCell<Vec<TaskRef>>,
+    task_listeners: RefCell<Vec<Box<dyn Fn(&TaskRef, bool)>>>,
+    history_listeners: RefCell<Vec<Box<dyn Fn()>>>,
+    config_listeners: RefCell<Vec<Box<dyn Fn()>>>,
+    pub recording: RefCell<Option<Recording>>,
+    pub auto_capture: RefCell<Option<glib::SourceId>>,
+    next_id: Cell<u64>,
+    pub tray: RefCell<Option<crate::tray::TrayHandle>>,
+    pub main_window: RefCell<Option<glib::WeakRef<adw::ApplicationWindow>>>,
+    hold: RefCell<Option<gio::ApplicationHoldGuard>>,
+}
+
+thread_local! {
+    static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+}
+
+/// The running application (main thread only).
+pub fn app() -> Rc<App> {
+    APP.with(|a| a.borrow().clone())
+        .expect("application not initialised")
+}
+
+impl App {
+    pub fn next_task_id(&self) -> u64 {
+        let id = self.next_id.get() + 1;
+        self.next_id.set(id);
+        id
+    }
+
+    pub fn add_task(&self, t: TaskRef) {
+        let max = self.config.borrow().app.recent_tasks_count.max(1);
+        {
+            let mut tasks = self.tasks.borrow_mut();
+            tasks.insert(0, t.clone());
+            tasks.truncate(max);
+        }
+        for l in self.task_listeners.borrow().iter() {
+            l(&t, true);
+        }
+    }
+
+    pub fn task_changed(&self, t: &TaskRef) {
+        for l in self.task_listeners.borrow().iter() {
+            l(t, false);
+        }
+        if let Some(tray) = self.tray.borrow().as_ref() {
+            let busy = self.tasks.borrow().iter().any(|t| {
+                matches!(
+                    t.borrow().status,
+                    crate::task::TaskStatus::Uploading | crate::task::TaskStatus::Working
+                )
+            });
+            tray.set_busy(busy);
+        }
+    }
+
+    /// `f(task, is_new)` is called for new and updated tasks.
+    pub fn on_task(&self, f: impl Fn(&TaskRef, bool) + 'static) {
+        self.task_listeners.borrow_mut().push(Box::new(f));
+    }
+
+    pub fn history_changed(&self) {
+        for l in self.history_listeners.borrow().iter() {
+            l();
+        }
+    }
+
+    pub fn on_history_changed(&self, f: impl Fn() + 'static) {
+        self.history_listeners.borrow_mut().push(Box::new(f));
+    }
+
+    pub fn on_config_changed(&self, f: impl Fn() + 'static) {
+        self.config_listeners.borrow_mut().push(Box::new(f));
+    }
+
+    /// Persist the configuration and re-apply runtime settings.
+    pub fn save_config(&self) {
+        {
+            let cfg = self.config.borrow();
+            if let Err(e) = cfg.save() {
+                crate::notify::error("Saving settings failed", &e.to_string());
+            }
+            apply_runtime_settings(&cfg);
+        }
+        if let Some(tray) = self.tray.borrow().as_ref() {
+            tray.refresh(&self.config.borrow());
+        }
+        for l in self.config_listeners.borrow().iter() {
+            l();
+        }
+    }
+
+    /// Merge uploader settings changed by a worker (e.g. refreshed OAuth tokens).
+    pub fn merge_uploader_settings(&self, updated: UploadersConfig) {
+        let mut cfg = self.config.borrow_mut();
+        let mut changed = false;
+        for (k, v) in updated.services {
+            if cfg.uploaders.services.get(&k) != Some(&v) {
+                cfg.uploaders.services.insert(k, v);
+                changed = true;
+            }
+        }
+        if changed {
+            if let Err(e) = cfg.save_uploaders() {
+                log::error!("Saving uploader settings failed: {e}");
+            }
+        }
+    }
+
+    pub fn stop_recording(&self, abort: bool) {
+        let Some(rec) = self.recording.borrow_mut().take() else {
+            return;
+        };
+        let settings = rec.settings.clone();
+        if let Some(tray) = self.tray.borrow().as_ref() {
+            tray.set_recording(false);
+        }
+        glib_spawn(async move {
+            match rec.stop(abort).await {
+                Ok(Some(path)) => crate::task::process_recording(path, settings).await,
+                Ok(None) => {}
+                Err(e) => crate::notify::error("Screen recording failed", &format!("{e:#}")),
+            }
+        });
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording.borrow().is_some()
+    }
+
+    pub fn show_main_window(&self) {
+        let existing = self.main_window.borrow().as_ref().and_then(|w| w.upgrade());
+        let win = match existing {
+            Some(w) => w,
+            None => {
+                let w = crate::ui::main_window::build(self);
+                *self.main_window.borrow_mut() = Some(w.downgrade());
+                w
+            }
+        };
+        win.present();
+    }
+
+    /// Run a workflow (hotkey setting) by index.
+    pub fn run_workflow(&self, index: usize) {
+        let hk: Option<HotkeySetting> = self.config.borrow().hotkeys.hotkeys.get(index).cloned();
+        match hk {
+            Some(h) => self.run_job_with(h.job, Some(&h), Vec::new()),
+            None => crate::notify::error("Unknown workflow", &format!("No workflow #{index}")),
+        }
+    }
+
+    pub fn run_job(&self, job: Job, args: Vec<String>) {
+        self.run_job_with(job, None, args)
+    }
+
+    pub fn run_job_with(&self, job: Job, hotkey: Option<&HotkeySetting>, args: Vec<String>) {
+        let settings = self.config.borrow().task_settings_for(hotkey);
+        glib_spawn(crate::jobs::run(job, settings, args));
+    }
+
+    pub fn quit(&self) {
+        if self.is_recording() {
+            self.stop_recording(true);
+        }
+        if let Some(t) = self.tray.borrow_mut().take() {
+            t.shutdown();
+        }
+        self.hold.borrow_mut().take();
+        self.gtk.quit();
+    }
+}
+
+fn apply_runtime_settings(cfg: &Config) {
+    crate::upload::http::configure(&cfg.app.proxy, cfg.app.upload_timeout_secs);
+    crate::capture::backend::configure(cfg.app.capture_backend);
+    let style = adw::StyleManager::default();
+    style.set_color_scheme(match cfg.app.dark_mode {
+        Some(true) => adw::ColorScheme::ForceDark,
+        Some(false) => adw::ColorScheme::ForceLight,
+        None => adw::ColorScheme::Default,
+    });
+}
+
+/// Parsed command-line request.
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    /// Open the main window (no arguments).
+    Activate,
+    /// Start without window (tray only).
+    Background,
+    Job(Job, Vec<String>),
+    Workflow(String),
+    Upload(Vec<PathBuf>),
+    UploadText(String),
+    Shorten(String),
+    Import(Vec<PathBuf>),
+    Quit,
+}
+
+pub fn parse_command(args: &[String], cwd: Option<PathBuf>) -> Result<Command, String> {
+    let abs = |p: &String| {
+        let p = PathBuf::from(p);
+        match (&cwd, p.is_absolute()) {
+            (Some(c), false) => c.join(p),
+            _ => p,
+        }
+    };
+    let mut it = args.iter().skip(1).filter(|a| !a.is_empty());
+    let Some(first) = it.next() else {
+        return Ok(Command::Activate);
+    };
+    let rest: Vec<String> = it.cloned().collect();
+    Ok(match first.as_str() {
+        "--background" | "-b" | "--tray" | "daemon" => Command::Background,
+        "--quit" | "quit" => Command::Quit,
+        "upload" => {
+            if rest.is_empty() {
+                Command::Job(Job::FileUpload, Vec::new())
+            } else {
+                Command::Upload(rest.iter().map(abs).collect())
+            }
+        }
+        "text" => Command::UploadText(rest.join(" ")),
+        "shorten" => Command::Shorten(rest.join(" ")),
+        "import" => Command::Import(rest.iter().map(abs).collect()),
+        "workflow" => Command::Workflow(rest.join(" ")),
+        other if other.ends_with(".sxcu") => {
+            Command::Import(std::iter::once(first).chain(rest.iter()).map(abs).collect())
+        }
+        other => match Job::from_id(other) {
+            Some(job) => {
+                let args = rest
+                    .iter()
+                    .map(|a| {
+                        if PathBuf::from(a).exists() || a.contains('/') {
+                            abs(a).to_string_lossy().into_owned()
+                        } else {
+                            a.clone()
+                        }
+                    })
+                    .collect();
+                Command::Job(job, args)
+            }
+            None => {
+                return Err(format!(
+                    "Unknown command '{other}'. Run `waylandshot --help` for a list of commands."
+                ));
+            }
+        },
+    })
+}
+
+fn handle_command(app: &App, cmd: Command) {
+    match cmd {
+        Command::Activate => app.show_main_window(),
+        Command::Background => {}
+        Command::Job(job, args) => app.run_job(job, args),
+        Command::Workflow(w) => {
+            let idx = w.parse::<usize>().ok().or_else(|| {
+                app.config
+                    .borrow()
+                    .hotkeys
+                    .hotkeys
+                    .iter()
+                    .position(|h| h.display_name().eq_ignore_ascii_case(&w))
+            });
+            match idx {
+                Some(i) => app.run_workflow(i),
+                None => crate::notify::error("Unknown workflow", &w),
+            }
+        }
+        Command::Upload(files) => {
+            let settings = app.config.borrow().app.default_task.clone();
+            glib_spawn(async move {
+                for f in files {
+                    if f.is_dir() {
+                        crate::task::upload_folder(f, settings.clone()).await;
+                    } else {
+                        crate::task::upload_file(f, settings.clone()).await;
+                    }
+                }
+            });
+        }
+        Command::UploadText(t) => {
+            let settings = app.config.borrow().app.default_task.clone();
+            glib_spawn(crate::task::upload_text(t, settings));
+        }
+        Command::Shorten(u) => {
+            let settings = app.config.borrow().app.default_task.clone();
+            glib_spawn(crate::task::shorten_url(u, settings));
+        }
+        Command::Import(files) => {
+            for f in files {
+                crate::ui::destinations::import_sxcu(app, &f);
+            }
+        }
+        Command::Quit => app.quit(),
+    }
+}
+
+fn install_tool_host() {
+    use crate::tools::host::{self, Host};
+    host::install(Host {
+        pick_color: Box::new(|cb| {
+            glib_spawn(async move { cb(crate::jobs::pick_screen_color().await) })
+        }),
+        capture_region: Box::new(|cb| {
+            glib_spawn(async move { cb(crate::jobs::select_region_image().await) })
+        }),
+        upload_file: Box::new(|p| {
+            let s = app().config.borrow().app.default_task.clone();
+            glib_spawn(crate::task::upload_file(p, s));
+        }),
+        upload_text: Box::new(|t| {
+            let s = app().config.borrow().app.default_task.clone();
+            glib_spawn(crate::task::upload_text(t, s));
+        }),
+        process_image: Box::new(|img| {
+            let s = app().config.borrow().app.default_task.clone();
+            glib_spawn(crate::task::process_image(img, s, None));
+        }),
+        notify: Box::new(|t, b| crate::notify::show(t, b, None, crate::notify::ClickAction::None)),
+    });
+}
+
+pub fn run() -> glib::ExitCode {
+    let gtk_app = adw::Application::builder()
+        .application_id(crate::config::APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE | gio::ApplicationFlags::HANDLES_OPEN)
+        .build();
+
+    gtk_app.connect_startup(|gtk_app| {
+        let config = Config::load();
+        apply_runtime_settings(&config);
+        let state = Rc::new(App {
+            gtk: gtk_app.clone(),
+            config: RefCell::new(config),
+            tasks: RefCell::new(Vec::new()),
+            task_listeners: RefCell::new(Vec::new()),
+            history_listeners: RefCell::new(Vec::new()),
+            config_listeners: RefCell::new(Vec::new()),
+            recording: RefCell::new(None),
+            auto_capture: RefCell::new(None),
+            next_id: Cell::new(0),
+            tray: RefCell::new(None),
+            main_window: RefCell::new(None),
+            hold: RefCell::new(None),
+        });
+        APP.with(|a| *a.borrow_mut() = Some(state.clone()));
+        install_tool_host();
+        crate::ui::install_css();
+        if state.config.borrow().app.run_in_background {
+            *state.hold.borrow_mut() = Some(gtk_app.hold());
+        }
+        if state.config.borrow().app.show_tray {
+            *state.tray.borrow_mut() = crate::tray::start(&state.config.borrow());
+        }
+        if state.config.borrow().app.register_portal_shortcuts {
+            crate::hotkeys::register_portal(&state.config.borrow().hotkeys);
+        }
+        let _ = crate::history::trim(state.config.borrow().app.history_max_items);
+    });
+
+    gtk_app.connect_command_line(|_, cmdline| {
+        let args: Vec<String> = cmdline
+            .arguments()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let a = app();
+        match parse_command(&args, cmdline.cwd()) {
+            Ok(Command::Activate)
+                if !cmdline.is_remote() && a.config.borrow().app.start_minimized => {}
+            Ok(cmd) => handle_command(&a, cmd),
+            Err(e) => {
+                log::error!("{e}");
+                return glib::ExitCode::FAILURE;
+            }
+        }
+        glib::ExitCode::SUCCESS
+    });
+
+    gtk_app.connect_activate(|_| app().show_main_window());
+
+    gtk_app.connect_open(|_, files, _| {
+        let a = app();
+        let paths: Vec<PathBuf> = files.iter().filter_map(|f| f.path()).collect();
+        let (sxcu, other): (Vec<_>, Vec<_>) = paths
+            .into_iter()
+            .partition(|p| p.extension().is_some_and(|e| e == "sxcu"));
+        if !sxcu.is_empty() {
+            handle_command(&a, Command::Import(sxcu));
+        }
+        if !other.is_empty() {
+            handle_command(&a, Command::Upload(other));
+        }
+    });
+
+    gtk_app.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        std::iter::once("waylandshot")
+            .chain(a.iter().copied())
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn parses_commands() {
+        assert_eq!(parse_command(&args(&[]), None), Ok(Command::Activate));
+        assert_eq!(
+            parse_command(&args(&["region"]), None),
+            Ok(Command::Job(Job::RectangleRegion, vec![]))
+        );
+        assert_eq!(
+            parse_command(&args(&["fullscreen"]), None),
+            Ok(Command::Job(Job::PrintScreen, vec![]))
+        );
+        assert_eq!(
+            parse_command(&args(&["upload", "a.png"]), Some(PathBuf::from("/home/x"))),
+            Ok(Command::Upload(vec![PathBuf::from("/home/x/a.png")]))
+        );
+        assert_eq!(
+            parse_command(&args(&["workflow", "2"]), None),
+            Ok(Command::Workflow("2".into()))
+        );
+        assert!(parse_command(&args(&["nope"]), None).is_err());
+        assert_eq!(
+            parse_command(&args(&["x.sxcu"]), Some(PathBuf::from("/d"))),
+            Ok(Command::Import(vec![PathBuf::from("/d/x.sxcu")]))
+        );
+    }
+}

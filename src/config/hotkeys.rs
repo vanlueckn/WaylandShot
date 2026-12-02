@@ -120,10 +120,18 @@ impl Default for HotkeySetting {
 
 impl HotkeySetting {
     pub fn new(job: Job, trigger: &str) -> Self {
-        Self { job, trigger: trigger.into(), ..Default::default() }
+        Self {
+            job,
+            trigger: trigger.into(),
+            ..Default::default()
+        }
     }
     pub fn display_name(&self) -> String {
-        if self.description.is_empty() { self.job.label().to_string() } else { self.description.clone() }
+        if self.description.is_empty() {
+            self.job.label().to_string()
+        } else {
+            self.description.clone()
+        }
     }
     /// Identifier used for the portal shortcut and `waylandshot workflow <n>`.
     pub fn shortcut_id(&self, index: usize) -> String {
@@ -140,7 +148,10 @@ pub struct HotkeysConfig {
 
 impl Default for HotkeysConfig {
     fn default() -> Self {
-        Self { hotkeys: Vec::new(), disabled: false }
+        Self {
+            hotkeys: Vec::new(),
+            disabled: false,
+        }
     }
 }
 

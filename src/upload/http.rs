@@ -1,8 +1,8 @@
 //! Shared HTTP helpers for uploaders (blocking reqwest; uploads run on worker threads).
 
 use super::{FileRequest, UploadContext};
-use anyhow::{anyhow, bail, Context, Result};
-use reqwest::blocking::{multipart, Body, Client, RequestBuilder, Response};
+use anyhow::{Context, Result, anyhow, bail};
+use reqwest::blocking::{Body, Client, RequestBuilder, Response, multipart};
 use std::io::Read;
 use std::sync::RwLock;
 use std::time::Duration;
@@ -19,7 +19,10 @@ static OPTIONS: RwLock<Option<HttpOptions>> = RwLock::new(None);
 
 /// Configure proxy/timeout for all clients (called whenever settings change).
 pub fn configure(proxy: &str, timeout_secs: u64) {
-    *OPTIONS.write().unwrap() = Some(HttpOptions { proxy: proxy.to_string(), timeout_secs });
+    *OPTIONS.write().unwrap() = Some(HttpOptions {
+        proxy: proxy.to_string(),
+        timeout_secs,
+    });
 }
 
 pub fn client() -> Client {
@@ -28,12 +31,19 @@ pub fn client() -> Client {
 
 /// Client that does not follow redirects (needed by some shorteners and custom uploaders).
 pub fn client_no_redirect() -> Client {
-    builder().redirect(reqwest::redirect::Policy::none()).build().expect("http client")
+    builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("http client")
 }
 
 fn builder() -> reqwest::blocking::ClientBuilder {
     let opts = OPTIONS.read().unwrap().clone().unwrap_or_default();
-    let timeout = if opts.timeout_secs == 0 { 300 } else { opts.timeout_secs };
+    let timeout = if opts.timeout_secs == 0 {
+        300
+    } else {
+        opts.timeout_secs
+    };
     let mut b = Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(30))
@@ -57,14 +67,21 @@ pub struct ProgressReader {
 impl ProgressReader {
     pub fn new(data: Vec<u8>, ctx: &UploadContext) -> Self {
         let total = data.len() as u64;
-        Self { data: std::io::Cursor::new(data), total, ctx: ctx.clone() }
+        Self {
+            data: std::io::Cursor::new(data),
+            total,
+            ctx: ctx.clone(),
+        }
     }
 }
 
 impl Read for ProgressReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.ctx.is_cancelled() {
-            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "upload cancelled"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "upload cancelled",
+            ));
         }
         // Limit chunk size so progress updates are smooth.
         let len = buf.len().min(64 * 1024);
@@ -81,10 +98,13 @@ pub fn body(data: &[u8], ctx: &UploadContext) -> Body {
 
 /// Multipart file part with progress reporting.
 pub fn file_part(req: &FileRequest, ctx: &UploadContext) -> Result<multipart::Part> {
-    multipart::Part::reader_with_length(ProgressReader::new(req.data.to_vec(), ctx), req.data.len() as u64)
-        .file_name(req.file_name.to_string())
-        .mime_str(&req.mime)
-        .map_err(|e| anyhow!("invalid mime type {}: {e}", req.mime))
+    multipart::Part::reader_with_length(
+        ProgressReader::new(req.data.to_vec(), ctx),
+        req.data.len() as u64,
+    )
+    .file_name(req.file_name.to_string())
+    .mime_str(&req.mime)
+    .map_err(|e| anyhow!("invalid mime type {}: {e}", req.mime))
 }
 
 /// Send and return the body text, failing on non-success status codes with the body included.
@@ -104,7 +124,8 @@ pub fn text_ok(resp: Response) -> Result<String> {
 
 pub fn send_json(rb: RequestBuilder) -> Result<serde_json::Value> {
     let text = send_text(rb)?;
-    serde_json::from_str(&text).with_context(|| format!("invalid JSON response: {}", truncate(&text, 300)))
+    serde_json::from_str(&text)
+        .with_context(|| format!("invalid JSON response: {}", truncate(&text, 300)))
 }
 
 pub fn truncate(s: &str, max: usize) -> String {

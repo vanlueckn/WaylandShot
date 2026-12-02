@@ -7,7 +7,7 @@ pub mod task;
 pub mod uploaders;
 
 use anyhow::{Context, Result};
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 
 pub use hotkeys::{HotkeySetting, HotkeysConfig, Job};

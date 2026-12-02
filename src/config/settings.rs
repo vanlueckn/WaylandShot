@@ -64,7 +64,9 @@ impl Default for ApplicationConfig {
     fn default() -> Self {
         Self {
             default_task: TaskSettings::default(),
-            screenshots_folder: super::default_screenshots_dir().to_string_lossy().into_owned(),
+            screenshots_folder: super::default_screenshots_dir()
+                .to_string_lossy()
+                .into_owned(),
             sub_folder_pattern: "%y-%mo".into(),
             capture_backend: CaptureBackend::Auto,
             show_tray: true,

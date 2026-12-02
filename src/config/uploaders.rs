@@ -2,7 +2,7 @@
 //! list of custom uploaders (`.sxcu`).
 
 use crate::upload::custom::CustomUploaderItem;
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -16,7 +16,10 @@ pub struct UploadersConfig {
 
 impl UploadersConfig {
     pub fn service(&self, id: &str) -> Value {
-        self.services.get(id).cloned().unwrap_or_else(|| Value::Object(Default::default()))
+        self.services
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Default::default()))
     }
 
     pub fn set_service(&mut self, id: &str, value: Value) {
@@ -36,7 +39,11 @@ impl UploadersConfig {
 
     /// Add or replace (by name) a custom uploader.
     pub fn add_custom(&mut self, item: CustomUploaderItem) -> usize {
-        if let Some(i) = self.custom_uploaders.iter().position(|c| c.name == item.name) {
+        if let Some(i) = self
+            .custom_uploaders
+            .iter()
+            .position(|c| c.name == item.name)
+        {
             self.custom_uploaders[i] = item;
             i
         } else {

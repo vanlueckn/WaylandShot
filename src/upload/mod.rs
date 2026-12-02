@@ -7,11 +7,11 @@ pub mod http;
 pub mod oauth;
 pub mod services;
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::config::UploadersConfig;
 
@@ -25,8 +25,13 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: &'static [Category] =
-        &[Category::Image, Category::Text, Category::File, Category::UrlShortener, Category::UrlSharing];
+    pub const ALL: &'static [Category] = &[
+        Category::Image,
+        Category::Text,
+        Category::File,
+        Category::UrlShortener,
+        Category::UrlSharing,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Category::Image => "Image uploaders",
@@ -52,10 +57,18 @@ pub struct UploadResult {
 
 impl UploadResult {
     pub fn url(url: impl Into<String>) -> Self {
-        Self { url: url.into(), is_url_expected: true, ..Default::default() }
+        Self {
+            url: url.into(),
+            is_url_expected: true,
+            ..Default::default()
+        }
     }
     pub fn best_url(&self) -> &str {
-        if !self.shortened_url.is_empty() { &self.shortened_url } else { &self.url }
+        if !self.shortened_url.is_empty() {
+            &self.shortened_url
+        } else {
+            &self.url
+        }
     }
 }
 
@@ -89,8 +102,15 @@ pub struct FileRequest<'a> {
 
 impl<'a> FileRequest<'a> {
     pub fn new(data: &'a [u8], file_name: &'a str) -> Self {
-        let mime = mime_guess::from_path(file_name).first_or_octet_stream().essence_str().to_string();
-        Self { data, file_name, mime }
+        let mime = mime_guess::from_path(file_name)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_string();
+        Self {
+            data,
+            file_name,
+            mime,
+        }
     }
 }
 
@@ -120,28 +140,81 @@ pub struct Field {
 
 impl Field {
     pub fn text(key: &'static str, label: &'static str, default: &str) -> Self {
-        Self { key, label, kind: FieldKind::Text, default: Value::String(default.into()), help: "" }
+        Self {
+            key,
+            label,
+            kind: FieldKind::Text,
+            default: Value::String(default.into()),
+            help: "",
+        }
     }
     pub fn password(key: &'static str, label: &'static str) -> Self {
-        Self { key, label, kind: FieldKind::Password, default: Value::String(String::new()), help: "" }
+        Self {
+            key,
+            label,
+            kind: FieldKind::Password,
+            default: Value::String(String::new()),
+            help: "",
+        }
     }
     pub fn multiline(key: &'static str, label: &'static str, default: &str) -> Self {
-        Self { key, label, kind: FieldKind::Multiline, default: Value::String(default.into()), help: "" }
+        Self {
+            key,
+            label,
+            kind: FieldKind::Multiline,
+            default: Value::String(default.into()),
+            help: "",
+        }
     }
     pub fn bool(key: &'static str, label: &'static str, default: bool) -> Self {
-        Self { key, label, kind: FieldKind::Bool, default: Value::Bool(default), help: "" }
+        Self {
+            key,
+            label,
+            kind: FieldKind::Bool,
+            default: Value::Bool(default),
+            help: "",
+        }
     }
     pub fn number(key: &'static str, label: &'static str, default: i64) -> Self {
-        Self { key, label, kind: FieldKind::Number, default: Value::from(default), help: "" }
+        Self {
+            key,
+            label,
+            kind: FieldKind::Number,
+            default: Value::from(default),
+            help: "",
+        }
     }
-    pub fn choice(key: &'static str, label: &'static str, options: Vec<(&'static str, &'static str)>, default: &str) -> Self {
-        Self { key, label, kind: FieldKind::Choice(options), default: Value::String(default.into()), help: "" }
+    pub fn choice(
+        key: &'static str,
+        label: &'static str,
+        options: Vec<(&'static str, &'static str)>,
+        default: &str,
+    ) -> Self {
+        Self {
+            key,
+            label,
+            kind: FieldKind::Choice(options),
+            default: Value::String(default.into()),
+            help: "",
+        }
     }
     pub fn info(label: &'static str) -> Self {
-        Self { key: "", label, kind: FieldKind::Info, default: Value::Null, help: "" }
+        Self {
+            key: "",
+            label,
+            kind: FieldKind::Info,
+            default: Value::Null,
+            help: "",
+        }
     }
     pub fn action(key: &'static str, label: &'static str) -> Self {
-        Self { key, label, kind: FieldKind::Action, default: Value::Null, help: "" }
+        Self {
+            key,
+            label,
+            kind: FieldKind::Action,
+            default: Value::Null,
+            help: "",
+        }
     }
     pub fn help(mut self, help: &'static str) -> Self {
         self.help = help;
@@ -184,7 +257,9 @@ impl SettingsExt for Value {
         if !self.is_object() {
             *self = Value::Object(Default::default());
         }
-        self.as_object_mut().unwrap().insert(key.to_string(), v.into());
+        self.as_object_mut()
+            .unwrap()
+            .insert(key.to_string(), v.into());
     }
 }
 
@@ -201,13 +276,37 @@ pub trait Service: Send + Sync {
     fn is_configured(&self, _cfg: &Value) -> bool {
         true
     }
-    fn upload_file(&self, _cfg: &mut Value, _ctx: &UploadContext, _req: &FileRequest) -> Result<UploadResult> {
+    fn upload_file(
+        &self,
+        _cfg: &mut Value,
+        _ctx: &UploadContext,
+        _req: &FileRequest,
+    ) -> Result<UploadResult> {
         bail!("{} does not support file uploads", self.name())
     }
-    fn upload_text(&self, cfg: &mut Value, ctx: &UploadContext, text: &str, file_name: &str) -> Result<UploadResult> {
-        self.upload_file(cfg, ctx, &FileRequest { data: text.as_bytes(), file_name, mime: "text/plain".into() })
+    fn upload_text(
+        &self,
+        cfg: &mut Value,
+        ctx: &UploadContext,
+        text: &str,
+        file_name: &str,
+    ) -> Result<UploadResult> {
+        self.upload_file(
+            cfg,
+            ctx,
+            &FileRequest {
+                data: text.as_bytes(),
+                file_name,
+                mime: "text/plain".into(),
+            },
+        )
     }
-    fn shorten_url(&self, _cfg: &mut Value, _ctx: &UploadContext, _url: &str) -> Result<UploadResult> {
+    fn shorten_url(
+        &self,
+        _cfg: &mut Value,
+        _ctx: &UploadContext,
+        _url: &str,
+    ) -> Result<UploadResult> {
         bail!("{} cannot shorten URLs", self.name())
     }
     /// URL sharing services return the URL to open (or perform the share themselves and
@@ -245,9 +344,14 @@ impl Resolved<'_> {
 
 pub fn resolve<'a>(id: &str, cfg: &UploadersConfig) -> Option<Resolved<'a>> {
     if let Some(name) = id.strip_prefix("custom:") {
-        return cfg.custom(name).map(|c| Resolved::Custom(custom::CustomUploaderService::new(c.clone())));
+        return cfg
+            .custom(name)
+            .map(|c| Resolved::Custom(custom::CustomUploaderService::new(c.clone())));
     }
-    builtin_services().iter().find(|s| s.id() == id).map(|s| Resolved::Builtin(s.as_ref()))
+    builtin_services()
+        .iter()
+        .find(|s| s.id() == id)
+        .map(|s| Resolved::Builtin(s.as_ref()))
 }
 
 /// (id, display name) of all destinations for a category, including custom uploaders.
@@ -276,7 +380,9 @@ pub fn with_service<T>(
     cfg: &mut UploadersConfig,
     f: impl FnOnce(&dyn Service, &mut Value) -> Result<T>,
 ) -> Result<T> {
-    let Some(resolved) = resolve(id, cfg) else { bail!("Unknown upload destination '{id}'") };
+    let Some(resolved) = resolve(id, cfg) else {
+        bail!("Unknown upload destination '{id}'")
+    };
     let service = resolved.service();
     let mut settings = cfg.service(service.id());
     let before = settings.clone();

@@ -4,12 +4,12 @@
 
 use super::http::{self, truncate};
 use super::{Category, FileRequest, Service, UploadContext, UploadResult};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use indexmap::IndexMap;
 use rand::seq::SliceRandom;
 use reqwest::blocking::multipart;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -78,7 +78,14 @@ impl Default for CustomUploaderItem {
     }
 }
 
-pub const BODY_TYPES: &[&str] = &["None", "MultipartFormData", "FormURLEncoded", "JSON", "XML", "Binary"];
+pub const BODY_TYPES: &[&str] = &[
+    "None",
+    "MultipartFormData",
+    "FormURLEncoded",
+    "JSON",
+    "XML",
+    "Binary",
+];
 pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
 pub const DESTINATION_FLAGS: &[(&str, Category)] = &[
     ("ImageUploader", Category::Image),
@@ -91,7 +98,8 @@ pub const DESTINATION_FLAGS: &[(&str, Category)] = &[
 impl CustomUploaderItem {
     pub fn from_json(text: &str) -> Result<Self> {
         let text = text.trim_start_matches('\u{feff}');
-        let mut item: CustomUploaderItem = serde_json::from_str(text).context("invalid .sxcu JSON")?;
+        let mut item: CustomUploaderItem =
+            serde_json::from_str(text).context("invalid .sxcu JSON")?;
         item.migrate();
         if item.name.trim().is_empty() {
             item.name = url::Url::parse(&item.request_url)
@@ -103,7 +111,8 @@ impl CustomUploaderItem {
     }
 
     pub fn from_file(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         Self::from_json(&text)
     }
 
@@ -112,7 +121,11 @@ impl CustomUploaderItem {
     }
 
     pub fn destination_categories(&self) -> Vec<Category> {
-        let flags: Vec<String> = self.destination_type.split(',').map(|s| s.trim().to_ascii_lowercase()).collect();
+        let flags: Vec<String> = self
+            .destination_type
+            .split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .collect();
         DESTINATION_FLAGS
             .iter()
             .filter(|(f, _)| flags.iter().any(|x| x == &f.to_ascii_lowercase()))
@@ -131,16 +144,28 @@ impl CustomUploaderItem {
             .iter()
             .find(|t| t.eq_ignore_ascii_case(b))
             .map(|s| s.to_string())
-            .unwrap_or_else(|| if b.is_empty() { "None".into() } else { b.to_string() })
+            .unwrap_or_else(|| {
+                if b.is_empty() {
+                    "None".into()
+                } else {
+                    b.to_string()
+                }
+            })
     }
 
     /// Convert legacy ShareX syntax and fields to the 13.7+ format.
     pub fn migrate(&mut self) {
         let legacy = self.request_type.is_some()
             || self.response_type.is_some()
-            || [&self.url, &self.thumbnail_url, &self.deletion_url, &self.request_url, &self.data]
-                .iter()
-                .any(|s| s.contains('$'))
+            || [
+                &self.url,
+                &self.thumbnail_url,
+                &self.deletion_url,
+                &self.request_url,
+                &self.data,
+            ]
+            .iter()
+            .any(|s| s.contains('$'))
                 && !self.url.contains('{');
         if let Some(rt) = self.request_type.take() {
             if self.request_method.is_empty() || self.request_method == "POST" {
@@ -172,7 +197,12 @@ impl CustomUploaderItem {
         self.deletion_url = conv(&self.deletion_url);
         self.error_message = conv(&self.error_message);
         self.data = conv(&self.data);
-        for v in self.arguments.values_mut().chain(self.headers.values_mut()).chain(self.parameters.values_mut()) {
+        for v in self
+            .arguments
+            .values_mut()
+            .chain(self.headers.values_mut())
+            .chain(self.parameters.values_mut())
+        {
             *v = conv(v);
         }
         match self.response_type.take().as_deref() {
@@ -196,11 +226,21 @@ fn migrate_syntax(s: &str, regex_list: &[String]) -> String {
         match name.as_str() {
             "regex" => {
                 let mut parts = args.split(',');
-                let idx: usize = parts.next().and_then(|p| p.trim().parse().ok()).unwrap_or(1);
+                let idx: usize = parts
+                    .next()
+                    .and_then(|p| p.trim().parse().ok())
+                    .unwrap_or(1);
                 let group = parts.next().unwrap_or("").trim();
-                let pattern = regex_list.get(idx.saturating_sub(1)).cloned().unwrap_or_default();
+                let pattern = regex_list
+                    .get(idx.saturating_sub(1))
+                    .cloned()
+                    .unwrap_or_default();
                 let pattern = escape(&pattern).replace('|', "\\|");
-                if group.is_empty() { format!("{{regex:{pattern}}}") } else { format!("{{regex:{pattern}|{group}}}") }
+                if group.is_empty() {
+                    format!("{{regex:{pattern}}}")
+                } else {
+                    format!("{{regex:{pattern}|{group}}}")
+                }
             }
             "prompt" => format!("{{inputbox:{}}}", escape(args)),
             _ if args.is_empty() => format!("{{{name}}}"),
@@ -215,8 +255,20 @@ fn migrate_syntax(s: &str, regex_list: &[String]) -> String {
 // ------------------------------------------------------------------------------------------
 
 const FUNCTIONS: &[&str] = &[
-    "response", "responseurl", "header", "json", "xml", "regex", "random", "select", "inputbox", "prompt",
-    "input", "filename", "outputurl", "base64",
+    "response",
+    "responseurl",
+    "header",
+    "json",
+    "xml",
+    "regex",
+    "random",
+    "select",
+    "inputbox",
+    "prompt",
+    "input",
+    "filename",
+    "outputurl",
+    "base64",
 ];
 
 #[derive(Default, Clone)]
@@ -246,7 +298,14 @@ pub struct SyntaxParser<'a> {
 
 impl<'a> SyntaxParser<'a> {
     pub fn new(file_name: &str, input: &str) -> Self {
-        Self { file_name: file_name.into(), input: input.into(), response: None, output_url: String::new(), encode: Encode::None, ctx: None }
+        Self {
+            file_name: file_name.into(),
+            input: input.into(),
+            response: None,
+            output_url: String::new(),
+            encode: Encode::None,
+            ctx: None,
+        }
     }
 
     pub fn parse(&self, text: &str) -> Result<String> {
@@ -256,7 +315,13 @@ impl<'a> SyntaxParser<'a> {
         Ok(out)
     }
 
-    fn parse_text(&self, c: &[char], pos: &mut usize, stops: &[char], depth: usize) -> Result<String> {
+    fn parse_text(
+        &self,
+        c: &[char],
+        pos: &mut usize,
+        stops: &[char],
+        depth: usize,
+    ) -> Result<String> {
         let mut out = String::new();
         while *pos < c.len() {
             let ch = c[*pos];
@@ -344,7 +409,8 @@ impl<'a> SyntaxParser<'a> {
     }
 
     fn response(&self) -> Result<&ResponseInfo> {
-        self.response.ok_or_else(|| anyhow!("response is not available here"))
+        self.response
+            .ok_or_else(|| anyhow!("response is not available here"))
     }
 
     fn call(&self, name: &str, p: &[String]) -> Result<String> {
@@ -367,11 +433,13 @@ impl<'a> SyntaxParser<'a> {
                     _ => (p[0].as_str(), p[1].as_str()),
                 };
                 let v: Value = serde_json::from_str(input).context("response is not valid JSON")?;
-                json_select(&v, path).map(|v| match v {
-                    Value::String(s) => s.clone(),
-                    Value::Null => String::new(),
-                    other => other.to_string(),
-                }).unwrap_or_default()
+                json_select(&v, path)
+                    .map(|v| match v {
+                        Value::String(s) => s.clone(),
+                        Value::Null => String::new(),
+                        other => other.to_string(),
+                    })
+                    .unwrap_or_default()
             }
             "xml" => {
                 let (input, path) = match p.len() {
@@ -382,21 +450,33 @@ impl<'a> SyntaxParser<'a> {
                 xml_select(input, path).unwrap_or_default()
             }
             "regex" => {
-                let pattern = p.first().ok_or_else(|| anyhow!("regex requires a pattern"))?;
-                let re = regex::Regex::new(pattern).with_context(|| format!("invalid regex {pattern}"))?;
+                let pattern = p
+                    .first()
+                    .ok_or_else(|| anyhow!("regex requires a pattern"))?;
+                let re = regex::Regex::new(pattern)
+                    .with_context(|| format!("invalid regex {pattern}"))?;
                 let text = &self.response()?.text;
                 match re.captures(text) {
                     Some(caps) => match p.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                         Some(g) => match g.parse::<usize>() {
-                            Ok(i) => caps.get(i).map(|m| m.as_str().to_string()).unwrap_or_default(),
-                            Err(_) => caps.name(g).map(|m| m.as_str().to_string()).unwrap_or_default(),
+                            Ok(i) => caps
+                                .get(i)
+                                .map(|m| m.as_str().to_string())
+                                .unwrap_or_default(),
+                            Err(_) => caps
+                                .name(g)
+                                .map(|m| m.as_str().to_string())
+                                .unwrap_or_default(),
                         },
                         None => caps.get(0).unwrap().as_str().to_string(),
                     },
                     None => String::new(),
                 }
             }
-            "random" => p.choose(&mut rand::thread_rng()).cloned().unwrap_or_default(),
+            "random" => p
+                .choose(&mut rand::thread_rng())
+                .cloned()
+                .unwrap_or_default(),
             "select" => {
                 let picked = self.ctx.and_then(|c| c.select.as_ref()).and_then(|f| f(p));
                 picked.or_else(|| p.first().cloned()).unwrap_or_default()
@@ -412,7 +492,8 @@ impl<'a> SyntaxParser<'a> {
             "input" => self.input.clone(),
             "filename" => self.file_name.clone(),
             "outputurl" => self.output_url.clone(),
-            "base64" => base64::engine::general_purpose::STANDARD.encode(p.first().map(String::as_str).unwrap_or("")),
+            "base64" => base64::engine::general_purpose::STANDARD
+                .encode(p.first().map(String::as_str).unwrap_or("")),
             other => bail!("Unknown custom uploader function '{other}'"),
         })
     }
@@ -470,7 +551,10 @@ fn parse_xml(input: &str) -> Option<XmlNode> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(input);
     reader.config_mut().trim_text(true);
-    let mut stack: Vec<XmlNode> = vec![XmlNode { name: "#document".into(), ..Default::default() }];
+    let mut stack: Vec<XmlNode> = vec![XmlNode {
+        name: "#document".into(),
+        ..Default::default()
+    }];
     loop {
         match reader.read_event().ok()? {
             Event::Start(e) => {
@@ -487,7 +571,8 @@ fn parse_xml(input: &str) -> Option<XmlNode> {
             }
             Event::Text(t) => {
                 if let Some(last) = stack.last_mut() {
-                    last.text.push_str(&t.unescape().map(|c| c.into_owned()).unwrap_or_default());
+                    last.text
+                        .push_str(&t.unescape().map(|c| c.into_owned()).unwrap_or_default());
                 }
             }
             Event::CData(t) => {
@@ -510,11 +595,17 @@ fn xml_node_from(e: &quick_xml::events::BytesStart) -> XmlNode {
         .map(|a| {
             (
                 String::from_utf8_lossy(a.key.local_name().as_ref()).into_owned(),
-                a.unescape_value().map(|v| v.into_owned()).unwrap_or_default(),
+                a.unescape_value()
+                    .map(|v| v.into_owned())
+                    .unwrap_or_default(),
             )
         })
         .collect();
-    XmlNode { name, attrs, ..Default::default() }
+    XmlNode {
+        name,
+        attrs,
+        ..Default::default()
+    }
 }
 
 /// Minimal XPath: `/a/b/c`, `//c`, `/a/b[2]`, `/a/b/@attr`, `/a/b/text()`.
@@ -531,13 +622,25 @@ pub fn xml_select(input: &str, xpath: &str) -> Option<String> {
         };
         rest = tail;
         if let Some(attr) = step.strip_prefix('@') {
-            return nodes.first().and_then(|n| n.attrs.iter().find(|(k, _)| k == attr).map(|(_, v)| v.clone()));
+            return nodes.first().and_then(|n| {
+                n.attrs
+                    .iter()
+                    .find(|(k, _)| k == attr)
+                    .map(|(_, v)| v.clone())
+            });
         }
         if step == "text()" {
             break;
         }
         let (name, index) = match step.find('[') {
-            Some(i) => (&step[..i], step[i + 1..].trim_end_matches(']').trim().parse::<usize>().ok()),
+            Some(i) => (
+                &step[..i],
+                step[i + 1..]
+                    .trim_end_matches(']')
+                    .trim()
+                    .parse::<usize>()
+                    .ok(),
+            ),
             None => (step, None),
         };
         let mut next = Vec::new();
@@ -549,7 +652,11 @@ pub fn xml_select(input: &str, xpath: &str) -> Option<String> {
             }
         }
         if let Some(i) = index {
-            next = next.into_iter().nth(i.saturating_sub(1)).into_iter().collect();
+            next = next
+                .into_iter()
+                .nth(i.saturating_sub(1))
+                .into_iter()
+                .collect();
         }
         nodes = next;
         if nodes.is_empty() {
@@ -587,7 +694,11 @@ pub enum Payload<'a> {
 }
 
 impl CustomUploaderItem {
-    pub fn execute(&self, ctx: &UploadContext, payload: Payload) -> Result<(UploadResult, ResponseInfo)> {
+    pub fn execute(
+        &self,
+        ctx: &UploadContext,
+        payload: Payload,
+    ) -> Result<(UploadResult, ResponseInfo)> {
         if self.request_url.trim().is_empty() {
             bail!("Custom uploader '{}' has no request URL", self.name);
         }
@@ -604,7 +715,8 @@ impl CustomUploaderItem {
         let mut url = parser.parse(&self.request_url)?;
         parser.encode = Encode::None;
         if !self.parameters.is_empty() {
-            let mut u = url::Url::parse(&url).with_context(|| format!("invalid request URL {url}"))?;
+            let mut u =
+                url::Url::parse(&url).with_context(|| format!("invalid request URL {url}"))?;
             {
                 let mut q = u.query_pairs_mut();
                 for (k, v) in &self.parameters {
@@ -614,19 +726,27 @@ impl CustomUploaderItem {
             url = u.to_string();
         }
 
-        let method = reqwest::Method::from_bytes(self.method().as_bytes()).context("invalid HTTP method")?;
+        let method =
+            reqwest::Method::from_bytes(self.method().as_bytes()).context("invalid HTTP method")?;
         let client = http::client();
         let mut rb = client.request(method, &url);
 
         let mut headers = HeaderMap::new();
         for (k, v) in &self.headers {
-            let name = HeaderName::from_bytes(parser.parse(k)?.as_bytes()).context("invalid header name")?;
-            headers.insert(name, HeaderValue::from_str(&parser.parse(v)?).context("invalid header value")?);
+            let name = HeaderName::from_bytes(parser.parse(k)?.as_bytes())
+                .context("invalid header name")?;
+            headers.insert(
+                name,
+                HeaderValue::from_str(&parser.parse(v)?).context("invalid header value")?,
+            );
         }
 
         let body = self.body_type();
         let parse_args = |p: &SyntaxParser| -> Result<Vec<(String, String)>> {
-            self.arguments.iter().map(|(k, v)| Ok((p.parse(k)?, p.parse(v)?))).collect()
+            self.arguments
+                .iter()
+                .map(|(k, v)| Ok((p.parse(k)?, p.parse(v)?)))
+                .collect()
         };
         match body.as_str() {
             "None" => {}
@@ -639,7 +759,11 @@ impl CustomUploaderItem {
                 let file_req = match &payload {
                     Payload::File(f) => Some(*f),
                     Payload::Text { text, file_name } if !self.file_form_name.is_empty() => {
-                        text_req = FileRequest { data: text.as_bytes(), file_name, mime: "text/plain".into() };
+                        text_req = FileRequest {
+                            data: text.as_bytes(),
+                            file_name,
+                            mime: "text/plain".into(),
+                        };
                         Some(&text_req)
                     }
                     _ => None,
@@ -648,7 +772,10 @@ impl CustomUploaderItem {
                     if self.file_form_name.is_empty() {
                         bail!("FileFormName is required for multipart file uploads");
                     }
-                    form = form.part(parser.parse(&self.file_form_name)?, http::file_part(f, ctx)?);
+                    form = form.part(
+                        parser.parse(&self.file_form_name)?,
+                        http::file_part(f, ctx)?,
+                    );
                 }
                 rb = rb.multipart(form);
             }
@@ -656,11 +783,19 @@ impl CustomUploaderItem {
                 rb = rb.form(&parse_args(&parser)?);
             }
             "JSON" | "XML" => {
-                parser.encode = if body == "JSON" { Encode::Json } else { Encode::Xml };
+                parser.encode = if body == "JSON" {
+                    Encode::Json
+                } else {
+                    Encode::Xml
+                };
                 let data = parser.parse(&self.data)?;
                 parser.encode = Encode::None;
                 if !headers.contains_key(CONTENT_TYPE) {
-                    let ct = if body == "JSON" { "application/json" } else { "application/xml" };
+                    let ct = if body == "JSON" {
+                        "application/json"
+                    } else {
+                        "application/xml"
+                    };
                     headers.insert(CONTENT_TYPE, HeaderValue::from_static(ct));
                 }
                 rb = rb.body(data);
@@ -699,13 +834,23 @@ impl CustomUploaderItem {
             let msg = if self.error_message.is_empty() {
                 truncate(&info.text, 500)
             } else {
-                parser.parse(&self.error_message).unwrap_or_else(|_| truncate(&info.text, 500))
+                parser
+                    .parse(&self.error_message)
+                    .unwrap_or_else(|_| truncate(&info.text, 500))
             };
             bail!("HTTP {}: {msg}", info.status);
         }
 
-        let mut result = UploadResult { response: info.text.clone(), is_url_expected: true, ..Default::default() };
-        result.url = if self.url.trim().is_empty() { info.text.trim().to_string() } else { parser.parse(&self.url)?.trim().to_string() };
+        let mut result = UploadResult {
+            response: info.text.clone(),
+            is_url_expected: true,
+            ..Default::default()
+        };
+        result.url = if self.url.trim().is_empty() {
+            info.text.trim().to_string()
+        } else {
+            parser.parse(&self.url)?.trim().to_string()
+        };
         parser.output_url = result.url.clone();
         if !self.thumbnail_url.is_empty() {
             result.thumbnail_url = parser.parse(&self.thumbnail_url)?;
@@ -733,7 +878,11 @@ pub struct CustomUploaderService {
 
 impl CustomUploaderService {
     pub fn new(item: CustomUploaderItem) -> Self {
-        Self { id: format!("custom:{}", item.name), categories: item.destination_categories(), item }
+        Self {
+            id: format!("custom:{}", item.name),
+            categories: item.destination_categories(),
+            item,
+        }
     }
 }
 
@@ -747,13 +896,29 @@ impl Service for CustomUploaderService {
     fn categories(&self) -> &[Category] {
         &self.categories
     }
-    fn upload_file(&self, _cfg: &mut Value, ctx: &UploadContext, req: &FileRequest) -> Result<UploadResult> {
+    fn upload_file(
+        &self,
+        _cfg: &mut Value,
+        ctx: &UploadContext,
+        req: &FileRequest,
+    ) -> Result<UploadResult> {
         Ok(self.item.execute(ctx, Payload::File(req))?.0)
     }
-    fn upload_text(&self, _cfg: &mut Value, ctx: &UploadContext, text: &str, file_name: &str) -> Result<UploadResult> {
+    fn upload_text(
+        &self,
+        _cfg: &mut Value,
+        ctx: &UploadContext,
+        text: &str,
+        file_name: &str,
+    ) -> Result<UploadResult> {
         Ok(self.item.execute(ctx, Payload::Text { text, file_name })?.0)
     }
-    fn shorten_url(&self, _cfg: &mut Value, ctx: &UploadContext, url: &str) -> Result<UploadResult> {
+    fn shorten_url(
+        &self,
+        _cfg: &mut Value,
+        ctx: &UploadContext,
+        url: &str,
+    ) -> Result<UploadResult> {
         let (mut r, _) = self.item.execute(ctx, Payload::Url(url))?;
         r.shortened_url = std::mem::take(&mut r.url);
         r.url = url.to_string();
@@ -770,30 +935,49 @@ mod tests {
     use super::*;
 
     fn resp(text: &str) -> ResponseInfo {
-        ResponseInfo { status: 200, text: text.into(), url: "https://x/y".into(), headers: vec![("Location".into(), "https://loc".into())] }
+        ResponseInfo {
+            status: 200,
+            text: text.into(),
+            url: "https://x/y".into(),
+            headers: vec![("Location".into(), "https://loc".into())],
+        }
     }
 
     #[test]
     fn parses_functions() {
-        let r = resp(r#"{"data":{"link":"https://i.example/abc.png","files":[{"url":"u0"},{"url":"u1"}]}}"#);
+        let r = resp(
+            r#"{"data":{"link":"https://i.example/abc.png","files":[{"url":"u0"},{"url":"u1"}]}}"#,
+        );
         let mut p = SyntaxParser::new("a.png", "hello");
         p.response = Some(&r);
-        assert_eq!(p.parse("{json:data.link}").unwrap(), "https://i.example/abc.png");
+        assert_eq!(
+            p.parse("{json:data.link}").unwrap(),
+            "https://i.example/abc.png"
+        );
         assert_eq!(p.parse("{json:$.data.files[1].url}").unwrap(), "u1");
         assert_eq!(p.parse("{json:data['files'][0].url}").unwrap(), "u0");
-        assert_eq!(p.parse("x/{filename}?t={input}").unwrap(), "x/a.png?t=hello");
+        assert_eq!(
+            p.parse("x/{filename}?t={input}").unwrap(),
+            "x/a.png?t=hello"
+        );
         assert_eq!(p.parse("{header:location}").unwrap(), "https://loc");
         assert_eq!(p.parse("{regex:abc\\.(png)|1}").unwrap(), "png");
         assert_eq!(p.parse("\\{literal\\}").unwrap(), "{literal}");
         assert_eq!(p.parse("{base64:user:pass}").unwrap(), "dXNlcjpwYXNz");
-        assert_eq!(p.parse("{json:{response}|data.link}").unwrap(), "https://i.example/abc.png");
+        assert_eq!(
+            p.parse("{json:{response}|data.link}").unwrap(),
+            "https://i.example/abc.png"
+        );
         assert!(["a", "b"].contains(&p.parse("{random:a|b}").unwrap().as_str()));
     }
 
     #[test]
     fn xml_paths() {
         let x = r#"<?xml version="1.0"?><rsp stat="ok"><image><url>https://u</url><thumb size="s">t</thumb></image></rsp>"#;
-        assert_eq!(xml_select(x, "/rsp/image/url").as_deref(), Some("https://u"));
+        assert_eq!(
+            xml_select(x, "/rsp/image/url").as_deref(),
+            Some("https://u")
+        );
         assert_eq!(xml_select(x, "//thumb").as_deref(), Some("t"));
         assert_eq!(xml_select(x, "/rsp/@stat").as_deref(), Some("ok"));
     }
@@ -802,7 +986,10 @@ mod tests {
     fn json_encoding() {
         let mut p = SyntaxParser::new("a", "quote\"d");
         p.encode = Encode::Json;
-        assert_eq!(p.parse(r#"{"t":"{input}"}"#).unwrap(), r#"{"t":"quote\"d"}"#);
+        assert_eq!(
+            p.parse(r#"{"t":"{input}"}"#).unwrap(),
+            r#"{"t":"quote\"d"}"#
+        );
     }
 
     #[test]
@@ -824,7 +1011,10 @@ mod tests {
           "Body": "MultipartFormData", "Arguments": {"reqtype": "fileupload"}, "FileFormName": "fileToUpload"
         }"#;
         let item = CustomUploaderItem::from_json(sxcu).unwrap();
-        assert_eq!(item.destination_categories(), vec![Category::Image, Category::File]);
+        assert_eq!(
+            item.destination_categories(),
+            vec![Category::Image, Category::File]
+        );
         let back = CustomUploaderItem::from_json(&item.to_json()).unwrap();
         assert_eq!(item, back);
     }

@@ -4,9 +4,9 @@
 //! Settings keys used: `client_id`, `client_secret`, `access_token`, `refresh_token`,
 //! `expires_at` (unix seconds).
 
-use super::http;
 use super::SettingsExt;
-use anyhow::{anyhow, bail, Context, Result};
+use super::http;
+use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use rand::Rng;
 use serde_json::Value;
@@ -27,13 +27,18 @@ pub struct OAuthEndpoints<'a> {
 }
 
 fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn random_string(len: usize) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
     let mut rng = rand::thread_rng();
-    (0..len).map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char).collect()
+    (0..len)
+        .map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char)
+        .collect()
 }
 
 pub fn open_browser(url: &str) {
@@ -49,12 +54,14 @@ pub fn authorize(cfg: &mut Value, ep: &OAuthEndpoints) -> Result<String> {
     if client_id.is_empty() {
         bail!("Enter a client ID first (create an OAuth application with the provider)");
     }
-    let listener = TcpListener::bind(("127.0.0.1", ep.fixed_port.unwrap_or(0))).context("binding loopback port")?;
+    let listener = TcpListener::bind(("127.0.0.1", ep.fixed_port.unwrap_or(0)))
+        .context("binding loopback port")?;
     let port = listener.local_addr()?.port();
     let redirect = format!("http://127.0.0.1:{port}/");
     let state = random_string(24);
     let verifier = random_string(64);
-    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier.as_bytes()));
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(sha2::Sha256::digest(verifier.as_bytes()));
 
     let mut url = url::Url::parse(ep.auth_url)?;
     {
@@ -67,7 +74,8 @@ pub fn authorize(cfg: &mut Value, ep: &OAuthEndpoints) -> Result<String> {
             q.append_pair("scope", ep.scope);
         }
         if ep.use_pkce {
-            q.append_pair("code_challenge", &challenge).append_pair("code_challenge_method", "S256");
+            q.append_pair("code_challenge", &challenge)
+                .append_pair("code_challenge_method", "S256");
         }
         for (k, v) in ep.extra_auth_params {
             q.append_pair(k, v);
@@ -89,7 +97,12 @@ pub fn authorize(cfg: &mut Value, ep: &OAuthEndpoints) -> Result<String> {
     if ep.use_pkce {
         form.push(("code_verifier", verifier));
     }
-    let token = http::send_json(http::client().post(ep.token_url).header("Accept", "application/json").form(&form))?;
+    let token = http::send_json(
+        http::client()
+            .post(ep.token_url)
+            .header("Accept", "application/json")
+            .form(&form),
+    )?;
     store_tokens(cfg, &token)?;
     Ok("Authorized successfully".into())
 }
@@ -107,19 +120,38 @@ fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
         BufReader::new(&stream).read_line(&mut line)?;
         let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
         let parsed = url::Url::parse(&format!("http://localhost{path}"))?;
-        let get = |k: &str| parsed.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
+        let get = |k: &str| {
+            parsed
+                .query_pairs()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.into_owned())
+        };
         let (status, body, result) = if let Some(err) = get("error") {
-            ("400 Bad Request", format!("Authorization failed: {err}"), Some(Err(anyhow!("Authorization failed: {err}"))))
+            (
+                "400 Bad Request",
+                format!("Authorization failed: {err}"),
+                Some(Err(anyhow!("Authorization failed: {err}"))),
+            )
         } else if let Some(code) = get("code") {
             if get("state").as_deref() != Some(state) {
-                ("400 Bad Request", "State mismatch".to_string(), Some(Err(anyhow!("OAuth state mismatch"))))
+                (
+                    "400 Bad Request",
+                    "State mismatch".to_string(),
+                    Some(Err(anyhow!("OAuth state mismatch"))),
+                )
             } else {
-                ("200 OK", "WaylandShot is now authorized. You can close this tab.".to_string(), Some(Ok(code)))
+                (
+                    "200 OK",
+                    "WaylandShot is now authorized. You can close this tab.".to_string(),
+                    Some(Ok(code)),
+                )
             }
         } else {
             ("404 Not Found", String::new(), None)
         };
-        let html = format!("<html><body style=\"font-family:sans-serif;padding:3em\"><h2>{body}</h2></body></html>");
+        let html = format!(
+            "<html><body style=\"font-family:sans-serif;padding:3em\"><h2>{body}</h2></body></html>"
+        );
         let _ = write!(
             stream,
             "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
@@ -140,7 +172,10 @@ pub fn store_tokens(cfg: &mut Value, token: &Value) -> Result<()> {
     if let Some(r) = token.get("refresh_token").and_then(Value::as_str) {
         cfg.set("refresh_token", r);
     }
-    let expires = token.get("expires_in").and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok())).unwrap_or(3600);
+    let expires = token
+        .get("expires_in")
+        .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
+        .unwrap_or(3600);
     cfg.set("expires_at", now() + expires);
     Ok(())
 }
@@ -166,13 +201,22 @@ pub fn access_token(cfg: &mut Value, token_url: &str) -> Result<String> {
         if !secret.is_empty() {
             form.push(("client_secret", secret));
         }
-        let resp = http::send_json(http::client().post(token_url).header("Accept", "application/json").form(&form))
-            .context("refreshing access token")?;
+        let resp = http::send_json(
+            http::client()
+                .post(token_url)
+                .header("Accept", "application/json")
+                .form(&form),
+        )
+        .context("refreshing access token")?;
         store_tokens(cfg, &resp)?;
     }
     Ok(cfg.str("access_token"))
 }
 
 pub fn status_text(cfg: &Value) -> String {
-    if cfg.str("access_token").is_empty() { "Not logged in".into() } else { "Logged in".into() }
+    if cfg.str("access_token").is_empty() {
+        "Not logged in".into()
+    } else {
+        "Logged in".into()
+    }
 }

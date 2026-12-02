@@ -2,13 +2,18 @@
 
 use crate::upload::http::{self, json_str};
 use crate::upload::{Category, Field, Service, SettingsExt, UploadContext, UploadResult};
-use anyhow::{bail, Result};
-use serde_json::{json, Value};
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
 
 const CATS: &[Category] = &[Category::UrlShortener];
 
 fn shortened(url: &str, short: String) -> UploadResult {
-    UploadResult { url: url.to_string(), shortened_url: short.trim().to_string(), is_url_expected: true, ..Default::default() }
+    UploadResult {
+        url: url.to_string(),
+        shortened_url: short.trim().to_string(),
+        is_url_expected: true,
+        ..Default::default()
+    }
 }
 
 /// is.gd and v.gd share the same API.
@@ -19,12 +24,25 @@ struct Gd {
 }
 
 impl Service for Gd {
-    fn id(&self) -> &str { self.id }
-    fn name(&self) -> &str { self.name }
-    fn categories(&self) -> &[Category] { CATS }
-    fn shorten_url(&self, _cfg: &mut Value, _ctx: &UploadContext, url: &str) -> Result<UploadResult> {
+    fn id(&self) -> &str {
+        self.id
+    }
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
+    fn shorten_url(
+        &self,
+        _cfg: &mut Value,
+        _ctx: &UploadContext,
+        url: &str,
+    ) -> Result<UploadResult> {
         let text = http::send_text(
-            http::client().get(format!("https://{}/create.php", self.host)).query(&[("format", "simple"), ("url", url)]),
+            http::client()
+                .get(format!("https://{}/create.php", self.host))
+                .query(&[("format", "simple"), ("url", url)]),
         )?;
         if text.starts_with("Error") {
             bail!("{text}");
@@ -35,19 +53,35 @@ impl Service for Gd {
 
 struct Bitly;
 impl Service for Bitly {
-    fn id(&self) -> &str { "bitly" }
-    fn name(&self) -> &str { "bit.ly" }
-    fn categories(&self) -> &[Category] { CATS }
+    fn id(&self) -> &str {
+        "bitly"
+    }
+    fn name(&self) -> &str {
+        "bit.ly"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
-            Field::password("access_token", "Access token").help("Generate at bitly.com → Settings → API"),
+            Field::password("access_token", "Access token")
+                .help("Generate at bitly.com → Settings → API"),
             Field::text("domain", "Domain", "bit.ly"),
         ]
     }
-    fn is_configured(&self, cfg: &Value) -> bool { !cfg.str("access_token").is_empty() }
-    fn shorten_url(&self, cfg: &mut Value, _ctx: &UploadContext, url: &str) -> Result<UploadResult> {
+    fn is_configured(&self, cfg: &Value) -> bool {
+        !cfg.str("access_token").is_empty()
+    }
+    fn shorten_url(
+        &self,
+        cfg: &mut Value,
+        _ctx: &UploadContext,
+        url: &str,
+    ) -> Result<UploadResult> {
         let mut domain = cfg.str("domain");
-        if domain.is_empty() { domain = "bit.ly".into(); }
+        if domain.is_empty() {
+            domain = "bit.ly".into();
+        }
         let v = http::send_json(
             http::client()
                 .post("https://api-ssl.bitly.com/v4/shorten")
@@ -60,30 +94,60 @@ impl Service for Bitly {
 
 struct TinyUrl;
 impl Service for TinyUrl {
-    fn id(&self) -> &str { "tinyurl" }
-    fn name(&self) -> &str { "TinyURL" }
-    fn categories(&self) -> &[Category] { CATS }
-    fn fields(&self) -> Vec<Field> {
-        vec![Field::password("api_token", "API token (optional)").help("Without a token the legacy anonymous API is used")]
+    fn id(&self) -> &str {
+        "tinyurl"
     }
-    fn shorten_url(&self, cfg: &mut Value, _ctx: &UploadContext, url: &str) -> Result<UploadResult> {
+    fn name(&self) -> &str {
+        "TinyURL"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
+    fn fields(&self) -> Vec<Field> {
+        vec![
+            Field::password("api_token", "API token (optional)")
+                .help("Without a token the legacy anonymous API is used"),
+        ]
+    }
+    fn shorten_url(
+        &self,
+        cfg: &mut Value,
+        _ctx: &UploadContext,
+        url: &str,
+    ) -> Result<UploadResult> {
         let token = cfg.str("api_token");
         if token.is_empty() {
-            let text = http::send_text(http::client().get("https://tinyurl.com/api-create.php").query(&[("url", url)]))?;
+            let text = http::send_text(
+                http::client()
+                    .get("https://tinyurl.com/api-create.php")
+                    .query(&[("url", url)]),
+            )?;
             return Ok(shortened(url, text));
         }
         let v = http::send_json(
-            http::client().post("https://api.tinyurl.com/create").bearer_auth(token).json(&json!({ "url": url })),
+            http::client()
+                .post("https://api.tinyurl.com/create")
+                .bearer_auth(token)
+                .json(&json!({ "url": url })),
         )?;
-        Ok(shortened(url, json_str(&v, "data.tiny_url").unwrap_or_default()))
+        Ok(shortened(
+            url,
+            json_str(&v, "data.tiny_url").unwrap_or_default(),
+        ))
     }
 }
 
 struct Yourls;
 impl Service for Yourls {
-    fn id(&self) -> &str { "yourls" }
-    fn name(&self) -> &str { "YOURLS" }
-    fn categories(&self) -> &[Category] { CATS }
+    fn id(&self) -> &str {
+        "yourls"
+    }
+    fn name(&self) -> &str {
+        "YOURLS"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::text("api_url", "API URL", "https://example.com/yourls-api.php"),
@@ -92,9 +156,20 @@ impl Service for Yourls {
             Field::password("password", "Password"),
         ]
     }
-    fn is_configured(&self, cfg: &Value) -> bool { !cfg.str("api_url").is_empty() }
-    fn shorten_url(&self, cfg: &mut Value, _ctx: &UploadContext, url: &str) -> Result<UploadResult> {
-        let mut q = vec![("action", "shorturl".to_string()), ("format", "simple".into()), ("url", url.to_string())];
+    fn is_configured(&self, cfg: &Value) -> bool {
+        !cfg.str("api_url").is_empty()
+    }
+    fn shorten_url(
+        &self,
+        cfg: &mut Value,
+        _ctx: &UploadContext,
+        url: &str,
+    ) -> Result<UploadResult> {
+        let mut q = vec![
+            ("action", "shorturl".to_string()),
+            ("format", "simple".into()),
+            ("url", url.to_string()),
+        ];
         let sig = cfg.str("signature");
         if !sig.is_empty() {
             q.push(("signature", sig));
@@ -109,9 +184,15 @@ impl Service for Yourls {
 
 struct Polr;
 impl Service for Polr {
-    fn id(&self) -> &str { "polr" }
-    fn name(&self) -> &str { "Polr" }
-    fn categories(&self) -> &[Category] { CATS }
+    fn id(&self) -> &str {
+        "polr"
+    }
+    fn name(&self) -> &str {
+        "Polr"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::text("api_url", "Host", "https://example.com"),
@@ -119,9 +200,19 @@ impl Service for Polr {
             Field::bool("is_secret", "Secret URL", false),
         ]
     }
-    fn is_configured(&self, cfg: &Value) -> bool { !cfg.str("api_key").is_empty() }
-    fn shorten_url(&self, cfg: &mut Value, _ctx: &UploadContext, url: &str) -> Result<UploadResult> {
-        let api = format!("{}/api/v2/action/shorten", cfg.str("api_url").trim_end_matches('/'));
+    fn is_configured(&self, cfg: &Value) -> bool {
+        !cfg.str("api_key").is_empty()
+    }
+    fn shorten_url(
+        &self,
+        cfg: &mut Value,
+        _ctx: &UploadContext,
+        url: &str,
+    ) -> Result<UploadResult> {
+        let api = format!(
+            "{}/api/v2/action/shorten",
+            cfg.str("api_url").trim_end_matches('/')
+        );
         let text = http::send_text(http::client().get(api).query(&[
             ("key", cfg.str("api_key")),
             ("url", url.to_string()),
@@ -134,9 +225,15 @@ impl Service for Polr {
 
 struct Kutt;
 impl Service for Kutt {
-    fn id(&self) -> &str { "kutt" }
-    fn name(&self) -> &str { "Kutt" }
-    fn categories(&self) -> &[Category] { CATS }
+    fn id(&self) -> &str {
+        "kutt"
+    }
+    fn name(&self) -> &str {
+        "Kutt"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::text("host", "Host", "https://kutt.it"),
@@ -146,15 +243,28 @@ impl Service for Kutt {
             Field::text("domain", "Custom domain (optional)", ""),
         ]
     }
-    fn is_configured(&self, cfg: &Value) -> bool { !cfg.str("api_key").is_empty() }
-    fn shorten_url(&self, cfg: &mut Value, _ctx: &UploadContext, url: &str) -> Result<UploadResult> {
+    fn is_configured(&self, cfg: &Value) -> bool {
+        !cfg.str("api_key").is_empty()
+    }
+    fn shorten_url(
+        &self,
+        cfg: &mut Value,
+        _ctx: &UploadContext,
+        url: &str,
+    ) -> Result<UploadResult> {
         let mut body = json!({ "target": url, "reuse": cfg.bool("reuse") });
         for k in ["password", "domain"] {
             let v = cfg.str(k);
-            if !v.is_empty() { body[k] = json!(v); }
+            if !v.is_empty() {
+                body[k] = json!(v);
+            }
         }
         let host = cfg.str("host");
-        let host = if host.is_empty() { "https://kutt.it".to_string() } else { host };
+        let host = if host.is_empty() {
+            "https://kutt.it".to_string()
+        } else {
+            host
+        };
         let v = http::send_json(
             http::client()
                 .post(format!("{}/api/v2/links", host.trim_end_matches('/')))
@@ -167,9 +277,15 @@ impl Service for Kutt {
 
 struct ZeroWidth;
 impl Service for ZeroWidth {
-    fn id(&self) -> &str { "zws" }
-    fn name(&self) -> &str { "Zero Width Shortener" }
-    fn categories(&self) -> &[Category] { CATS }
+    fn id(&self) -> &str {
+        "zws"
+    }
+    fn name(&self) -> &str {
+        "Zero Width Shortener"
+    }
+    fn categories(&self) -> &[Category] {
+        CATS
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::text("api_url", "API URL", "https://api.zws.im"),
@@ -177,16 +293,27 @@ impl Service for ZeroWidth {
             Field::password("token", "Token (optional)"),
         ]
     }
-    fn shorten_url(&self, cfg: &mut Value, _ctx: &UploadContext, url: &str) -> Result<UploadResult> {
+    fn shorten_url(
+        &self,
+        cfg: &mut Value,
+        _ctx: &UploadContext,
+        url: &str,
+    ) -> Result<UploadResult> {
         let mut api = cfg.str("api_url");
-        if api.is_empty() { api = "https://api.zws.im".into(); }
+        if api.is_empty() {
+            api = "https://api.zws.im".into();
+        }
         let mut rb = http::client().post(api).json(&json!({ "url": url }));
         let token = cfg.str("token");
-        if !token.is_empty() { rb = rb.bearer_auth(token); }
+        if !token.is_empty() {
+            rb = rb.bearer_auth(token);
+        }
         let v = http::send_json(rb)?;
         let short = json_str(&v, "url").or_else(|| {
             let mut host = cfg.str("short_host");
-            if host.is_empty() { host = "zws.im".into(); }
+            if host.is_empty() {
+                host = "zws.im".into();
+            }
             json_str(&v, "short").map(|s| format!("https://{host}/{s}"))
         });
         Ok(shortened(url, short.unwrap_or_default()))
@@ -196,8 +323,16 @@ impl Service for ZeroWidth {
 pub fn services() -> Vec<Box<dyn Service>> {
     vec![
         Box::new(Bitly),
-        Box::new(Gd { id: "isgd", name: "is.gd", host: "is.gd" }),
-        Box::new(Gd { id: "vgd", name: "v.gd", host: "v.gd" }),
+        Box::new(Gd {
+            id: "isgd",
+            name: "is.gd",
+            host: "is.gd",
+        }),
+        Box::new(Gd {
+            id: "vgd",
+            name: "v.gd",
+            host: "v.gd",
+        }),
         Box::new(TinyUrl),
         Box::new(Yourls),
         Box::new(Polr),

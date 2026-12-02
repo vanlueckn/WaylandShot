@@ -4,8 +4,8 @@ mod drives;
 mod files;
 mod image;
 mod sharing;
-mod storage;
 mod shorteners;
+mod storage;
 mod text;
 
 use super::Service;

@@ -7,3 +7,16 @@ use serde::{Deserialize, Serialize};
 pub struct EffectsPreset {
     pub name: String,
 }
+
+pub fn apply(img: &image::RgbaImage, _preset: &EffectsPreset) -> image::RgbaImage {
+    img.clone()
+}
+
+pub fn open_effects_window(
+    _app: &adw::Application,
+    img: image::RgbaImage,
+    preset: EffectsPreset,
+    on_done: impl Fn(Option<(image::RgbaImage, EffectsPreset)>) + 'static,
+) {
+    on_done(Some((img, preset)));
+}

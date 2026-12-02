@@ -1,0 +1,803 @@
+//! Main window (ShareX layout): menu sidebar on the left, task list / thumbnails on the right.
+
+use crate::app::{App, app};
+use crate::config::{AfterCaptureTasks, AfterUploadTasks, Job};
+use crate::task::{TaskRef, TaskStatus};
+use crate::upload::Category;
+use adw::prelude::*;
+use gtk::{gdk, glib};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+struct Card {
+    root: gtk::FlowBoxChild,
+    picture: gtk::Picture,
+    title: gtk::Label,
+    subtitle: gtk::Label,
+    progress: gtk::ProgressBar,
+}
+
+/// Popover with a vertical list of entries, rebuilt each time it opens (to reflect state).
+fn menu_button(
+    label: &str,
+    icon: &str,
+    build: impl Fn(&gtk::Popover) -> gtk::Widget + 'static,
+) -> gtk::MenuButton {
+    let content = adw::ButtonContent::builder()
+        .label(label)
+        .icon_name(icon)
+        .halign(gtk::Align::Start)
+        .build();
+    let popover = gtk::Popover::new();
+    popover.set_position(gtk::PositionType::Right);
+    popover.add_css_class("menu");
+    let mb = gtk::MenuButton::builder()
+        .child(&content)
+        .popover(&popover)
+        .build();
+    mb.add_css_class("flat");
+    let build = Rc::new(build);
+    popover.connect_show(move |p| {
+        let child = build(p);
+        let sc = gtk::ScrolledWindow::builder()
+            .child(&child)
+            .propagate_natural_height(true)
+            .propagate_natural_width(true)
+            .max_content_height(700)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        p.set_child(Some(&sc));
+    });
+    mb
+}
+
+fn item_button(label: &str, popover: &gtk::Popover, f: impl Fn() + 'static) -> gtk::Button {
+    let b = gtk::Button::with_label(label);
+    b.add_css_class("flat");
+    if let Some(l) = b.child().and_downcast::<gtk::Label>() {
+        l.set_xalign(0.0);
+    }
+    let p = popover.downgrade();
+    b.connect_clicked(move |_| {
+        if let Some(p) = p.upgrade() {
+            p.popdown();
+        }
+        f();
+    });
+    b
+}
+
+fn vbox() -> gtk::Box {
+    gtk::Box::new(gtk::Orientation::Vertical, 0)
+}
+
+fn jobs_menu(categories: &'static [&'static str]) -> impl Fn(&gtk::Popover) -> gtk::Widget {
+    move |p| {
+        let b = vbox();
+        for (i, cat) in categories.iter().enumerate() {
+            if i > 0 {
+                b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            }
+            for job in Job::ALL.iter().filter(|j| j.category() == *cat) {
+                let job = *job;
+                b.append(&item_button(job.label(), p, move || {
+                    app().run_job(job, vec![])
+                }));
+            }
+        }
+        b.upcast()
+    }
+}
+
+fn check_list(
+    labels: &'static [(&'static str, &'static str)],
+    get: impl Fn(&str) -> bool,
+    set: impl Fn(&str, bool) + 'static,
+) -> gtk::Widget {
+    let b = vbox();
+    let set = Rc::new(set);
+    for (id, label) in labels {
+        let c = gtk::CheckButton::with_label(label);
+        c.set_active(get(id));
+        c.set_margin_start(6);
+        c.set_margin_end(6);
+        let set = set.clone();
+        let id: &'static str = id;
+        c.connect_toggled(move |c| set(id, c.is_active()));
+        b.append(&c);
+    }
+    b.upcast()
+}
+
+fn destinations_menu(p: &gtk::Popover) -> gtk::Widget {
+    let b = vbox();
+    let a = app();
+    for cat in Category::ALL {
+        let cat = *cat;
+        let list = crate::upload::destinations_for(cat, &a.config.borrow().uploaders);
+        let current = {
+            let cfg = a.config.borrow();
+            let d = &cfg.app.default_task.destinations;
+            match cat {
+                Category::Image => d.image.clone(),
+                Category::Text => d.text.clone(),
+                Category::File => d.file.clone(),
+                Category::UrlShortener => d.url_shortener.clone(),
+                Category::UrlSharing => d.url_sharing.clone(),
+            }
+        };
+        let names: Vec<&str> = list.iter().map(|(_, n)| n.as_str()).collect();
+        let dd = gtk::DropDown::from_strings(&names);
+        dd.set_enable_search(true);
+        if let Some(i) = list.iter().position(|(id, _)| *id == current) {
+            dd.set_selected(i as u32);
+        }
+        let ids: Vec<String> = list.iter().map(|(id, _)| id.clone()).collect();
+        dd.connect_selected_notify(move |dd| {
+            let Some(id) = ids.get(dd.selected() as usize).cloned() else {
+                return;
+            };
+            let a = app();
+            {
+                let mut cfg = a.config.borrow_mut();
+                let d = &mut cfg.app.default_task.destinations;
+                match cat {
+                    Category::Image => d.image = id,
+                    Category::Text => d.text = id,
+                    Category::File => d.file = id,
+                    Category::UrlShortener => d.url_shortener = id,
+                    Category::UrlSharing => d.url_sharing = id,
+                }
+            }
+            a.save_config();
+        });
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.set_margin_start(8);
+        row.set_margin_end(8);
+        row.set_margin_top(4);
+        let l = gtk::Label::new(Some(cat.label()));
+        l.set_xalign(0.0);
+        l.set_hexpand(true);
+        l.set_width_chars(20);
+        row.append(&l);
+        row.append(&dd);
+        b.append(&row);
+    }
+    b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    b.append(&item_button("Destination settings…", p, || {
+        crate::ui::destinations::open(&app())
+    }));
+    b.append(&item_button("Custom uploader settings…", p, || {
+        crate::ui::destinations::open_custom(&app())
+    }));
+    b.upcast()
+}
+
+fn sidebar(a: &App) -> gtk::Widget {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    b.add_css_class("sidebar-menu");
+    b.set_margin_top(6);
+    b.set_margin_bottom(6);
+    b.set_margin_start(6);
+    b.set_margin_end(6);
+    b.append(&menu_button(
+        "Capture",
+        "camera-photo-symbolic",
+        jobs_menu(&["Screen capture", "Screen record"]),
+    ));
+    b.append(&menu_button(
+        "Upload",
+        "send-to-symbolic",
+        jobs_menu(&["Upload"]),
+    ));
+    b.append(&menu_button(
+        "Workflows",
+        "media-playlist-repeat-symbolic",
+        |p| {
+            let b = vbox();
+            let a = app();
+            let list: Vec<String> = a
+                .config
+                .borrow()
+                .hotkeys
+                .hotkeys
+                .iter()
+                .map(|h| {
+                    if h.trigger.is_empty() {
+                        h.display_name()
+                    } else {
+                        format!("{}    ({})", h.display_name(), h.trigger)
+                    }
+                })
+                .collect();
+            for (i, name) in list.iter().enumerate() {
+                b.append(&item_button(name, p, move || app().run_workflow(i)));
+            }
+            if list.is_empty() {
+                b.append(&gtk::Label::new(Some("No workflows")));
+            }
+            b.upcast()
+        },
+    ));
+    b.append(&menu_button(
+        "Tools",
+        "applications-utilities-symbolic",
+        jobs_menu(&["Tools"]),
+    ));
+    b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    b.append(&menu_button(
+        "After capture tasks",
+        "emblem-photos-symbolic",
+        |_| {
+            let a = app();
+            let cur = a.config.borrow().app.default_task.after_capture.clone();
+            check_list(
+                AfterCaptureTasks::LABELS,
+                move |id| cur.get(id),
+                |id, v| {
+                    let a = app();
+                    a.config
+                        .borrow_mut()
+                        .app
+                        .default_task
+                        .after_capture
+                        .set(id, v);
+                    a.save_config();
+                },
+            )
+        },
+    ));
+    b.append(&menu_button(
+        "After upload tasks",
+        "emblem-shared-symbolic",
+        |_| {
+            let a = app();
+            let cur = a.config.borrow().app.default_task.after_upload.clone();
+            check_list(
+                AfterUploadTasks::LABELS,
+                move |id| cur.get(id),
+                |id, v| {
+                    let a = app();
+                    a.config
+                        .borrow_mut()
+                        .app
+                        .default_task
+                        .after_upload
+                        .set(id, v);
+                    a.save_config();
+                },
+            )
+        },
+    ));
+    b.append(&menu_button(
+        "Destinations",
+        "network-server-symbolic",
+        destinations_menu,
+    ));
+    let simple = |label: &str, icon: &str, f: fn()| {
+        let content = adw::ButtonContent::builder()
+            .label(label)
+            .icon_name(icon)
+            .halign(gtk::Align::Start)
+            .build();
+        let btn = gtk::Button::builder().child(&content).build();
+        btn.add_css_class("flat");
+        btn.connect_clicked(move |_| f());
+        btn
+    };
+    b.append(&simple(
+        "Task settings…",
+        "preferences-system-symbolic",
+        || crate::ui::settings::open_task_settings(&app(), None),
+    ));
+    b.append(&simple(
+        "Application settings…",
+        "applications-system-symbolic",
+        || crate::ui::settings::open_app_settings(&app()),
+    ));
+    b.append(&simple(
+        "Hotkey settings…",
+        "preferences-desktop-keyboard-shortcuts-symbolic",
+        || crate::ui::hotkeys::open(&app()),
+    ));
+    b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    b.append(&simple(
+        "Screenshots folder…",
+        "folder-pictures-symbolic",
+        || app().run_job(Job::OpenScreenshotsFolder, vec![]),
+    ));
+    b.append(&simple(
+        "History…",
+        "document-open-recent-symbolic",
+        || crate::ui::history::open(&app(), false),
+    ));
+    b.append(&simple(
+        "Image history…",
+        "image-x-generic-symbolic",
+        || crate::ui::history::open(&app(), true),
+    ));
+    b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    b.append(&simple("About…", "help-about-symbolic", || about(&app())));
+    let _ = a;
+    gtk::ScrolledWindow::builder()
+        .child(&b)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build()
+        .upcast()
+}
+
+fn about(_a: &App) {
+    let about = adw::AboutDialog::builder()
+        .application_name(crate::config::APP_NAME)
+        .application_icon("applets-screenshooter")
+        .version(env!("CARGO_PKG_VERSION"))
+        .comments(
+            "Screen capture, file sharing and productivity tool for Wayland, inspired by ShareX.",
+        )
+        .license_type(gtk::License::MitX11)
+        .build();
+    about.present(crate::ui::parent_window().as_ref());
+}
+
+fn status_text(t: &crate::task::TaskInfo) -> String {
+    match t.status {
+        TaskStatus::Completed => {
+            let url = t.result.best_url();
+            if !url.is_empty() {
+                url.to_string()
+            } else if let Some(p) = &t.file_path {
+                p.to_string_lossy().into_owned()
+            } else {
+                "Done".into()
+            }
+        }
+        TaskStatus::Failed => format!("Error: {}", t.error),
+        TaskStatus::Uploading => format!("Uploading to {} – {:.0}%", t.host, t.progress * 100.0),
+        s => s.label().to_string(),
+    }
+}
+
+fn update_card(card: &Card, t: &crate::task::TaskInfo) {
+    card.title.set_text(&t.name);
+    card.subtitle.set_text(&status_text(t));
+    card.subtitle.set_tooltip_text(Some(&status_text(t)));
+    card.subtitle.remove_css_class("task-status-error");
+    card.subtitle.remove_css_class("task-status-done");
+    match t.status {
+        TaskStatus::Failed => card.subtitle.add_css_class("task-status-error"),
+        TaskStatus::Completed => card.subtitle.add_css_class("task-status-done"),
+        _ => {}
+    }
+    card.progress.set_visible(matches!(
+        t.status,
+        TaskStatus::Uploading | TaskStatus::Working
+    ));
+    card.progress.set_fraction(t.progress);
+    if let Some(th) = &t.thumbnail {
+        card.picture
+            .set_paintable(Some(&crate::imgutil::to_texture(th)));
+    } else {
+        let icon = crate::ui::dialogs::category_icon(t.kind);
+        let theme = gtk::IconTheme::for_display(&gdk::Display::default().unwrap());
+        let paintable = theme.lookup_icon(
+            icon,
+            &[],
+            64,
+            1,
+            gtk::TextDirection::None,
+            gtk::IconLookupFlags::empty(),
+        );
+        card.picture.set_paintable(Some(&paintable));
+    }
+}
+
+fn context_menu(task: &TaskRef, anchor: &gtk::Widget, x: f64, y: f64) {
+    let popover = gtk::Popover::new();
+    popover.set_parent(anchor);
+    popover.set_has_arrow(false);
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.add_css_class("menu");
+    let b = vbox();
+    let t = task.borrow();
+    let r = t.result.clone();
+    let file = t.file_path.clone();
+    let mut add = |label: &str, f: Box<dyn Fn()>| {
+        b.append(&item_button(label, &popover, f));
+    };
+    if !r.url.is_empty() {
+        let u = r.best_url().to_string();
+        add("Open URL", Box::new(move || crate::notify::open_uri(&u)));
+        let u = r.url.clone();
+        add("Copy URL", Box::new(move || crate::clipboard::set_text(&u)));
+        if !r.shortened_url.is_empty() {
+            let u = r.shortened_url.clone();
+            add(
+                "Copy shortened URL",
+                Box::new(move || crate::clipboard::set_text(&u)),
+            );
+        }
+        if !r.thumbnail_url.is_empty() {
+            let u = r.thumbnail_url.clone();
+            add(
+                "Copy thumbnail URL",
+                Box::new(move || crate::clipboard::set_text(&u)),
+            );
+        }
+        if !r.deletion_url.is_empty() {
+            let u = r.deletion_url.clone();
+            add(
+                "Copy deletion URL",
+                Box::new(move || crate::clipboard::set_text(&u)),
+            );
+            let u = r.deletion_url.clone();
+            add(
+                "Open deletion URL",
+                Box::new(move || crate::notify::open_uri(&u)),
+            );
+        }
+        let u = r.best_url().to_string();
+        add(
+            "Show QR code",
+            Box::new(move || crate::tools::qr::open_qr_window(&app().gtk, Some(u.clone()))),
+        );
+        let u = r.best_url().to_string();
+        add(
+            "Shorten URL",
+            Box::new(move || {
+                let s = app().config.borrow().app.default_task.clone();
+                crate::task::glib_spawn(crate::task::shorten_url(u.clone(), s));
+            }),
+        );
+    }
+    if let Some(f) = file.clone().filter(|f| f.exists()) {
+        let p = f.clone();
+        add(
+            "Open file",
+            Box::new(move || crate::notify::open_uri(&p.to_string_lossy())),
+        );
+        let p = f.clone();
+        add(
+            "Show in folder",
+            Box::new(move || crate::notify::show_in_folder(&p)),
+        );
+        let p = f.clone();
+        add(
+            "Copy file",
+            Box::new(move || crate::clipboard::set_file(&p)),
+        );
+        let p = f.clone();
+        add(
+            "Copy file path",
+            Box::new(move || crate::clipboard::set_text(&p.to_string_lossy())),
+        );
+        if t.kind == Category::Image {
+            let p = f.clone();
+            add(
+                "Copy image",
+                Box::new(move || {
+                    if let Ok(i) = image::open(&p) {
+                        crate::clipboard::set_image(&i.to_rgba8());
+                    }
+                }),
+            );
+            let p = f.clone();
+            add(
+                "Edit image…",
+                Box::new(move || {
+                    if let Ok(i) = image::open(&p) {
+                        let s = app().config.borrow().app.default_task.clone();
+                        crate::jobs::open_editor_task(i.to_rgba8(), Some(p.clone()), s);
+                    }
+                }),
+            );
+            let p = f.clone();
+            add(
+                "Pin to screen",
+                Box::new(move || {
+                    if let Ok(i) = image::open(&p) {
+                        crate::tools::pin::pin_image(&app().gtk, i.to_rgba8());
+                    }
+                }),
+            );
+        }
+        let p = f.clone();
+        add(
+            "Upload",
+            Box::new(move || {
+                let s = app().config.borrow().app.default_task.clone();
+                crate::task::glib_spawn(crate::task::upload_file(p.clone(), s));
+            }),
+        );
+    }
+    if !r.response.is_empty() {
+        let resp = r.response.clone();
+        add(
+            "Show response",
+            Box::new(move || crate::ui::dialogs::show_text(&app(), "Response", &resp)),
+        );
+    }
+    if !t.error.is_empty() {
+        let e = t.error.clone();
+        add(
+            "Show error",
+            Box::new(move || crate::ui::dialogs::show_text(&app(), "Error", &e)),
+        );
+    }
+    if matches!(t.status, TaskStatus::Uploading) {
+        let ctx = t.upload_ctx.clone();
+        add(
+            "Stop upload",
+            Box::new(move || {
+                ctx.cancelled
+                    .store(true, std::sync::atomic::Ordering::Relaxed)
+            }),
+        );
+    }
+    let id = t.id;
+    add(
+        "Remove from list",
+        Box::new(move || {
+            let a = app();
+            a.tasks.borrow_mut().retain(|t| t.borrow().id != id);
+            a.history_changed();
+        }),
+    );
+    if let Some(f) = file.filter(|f| f.exists()) {
+        add(
+            "Delete file locally",
+            Box::new(move || {
+                let _ = std::fs::remove_file(&f);
+            }),
+        );
+    }
+    drop(t);
+    popover.set_child(Some(&b));
+    popover.connect_closed(|p| {
+        let p = p.clone();
+        glib::idle_add_local_once(move || p.unparent());
+    });
+    popover.popup();
+}
+
+fn build_card(task: &TaskRef) -> Card {
+    let picture = gtk::Picture::new();
+    picture.set_content_fit(gtk::ContentFit::Cover);
+    picture.set_size_request(200, 130);
+    picture.add_css_class("thumb-frame");
+    let title = gtk::Label::builder()
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+        .max_width_chars(24)
+        .build();
+    title.add_css_class("heading");
+    let subtitle = gtk::Label::builder()
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(28)
+        .build();
+    subtitle.add_css_class("caption");
+    subtitle.add_css_class("dim-label");
+    let progress = gtk::ProgressBar::new();
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    b.add_css_class("task-card");
+    b.add_css_class("card");
+    b.append(&picture);
+    b.append(&title);
+    b.append(&subtitle);
+    b.append(&progress);
+    let root = gtk::FlowBoxChild::new();
+    root.set_child(Some(&b));
+    root.set_size_request(216, -1);
+
+    let click = gtk::GestureClick::new();
+    click.set_button(0);
+    let t = task.clone();
+    let rw = root.downgrade();
+    click.connect_pressed(move |g, n, x, y| {
+        let Some(root) = rw.upgrade() else { return };
+        if g.current_button() == gdk::BUTTON_SECONDARY {
+            context_menu(&t, root.upcast_ref(), x, y);
+        } else if n == 2 {
+            let ti = t.borrow();
+            let url = ti.result.best_url().to_string();
+            if !url.is_empty() {
+                crate::notify::open_uri(&url);
+            } else if let Some(p) = &ti.file_path {
+                crate::notify::open_uri(&p.to_string_lossy());
+            }
+        }
+    });
+    root.add_controller(click);
+
+    // Drag the file out of the window (e.g. into a chat app).
+    let drag = gtk::DragSource::new();
+    drag.set_actions(gdk::DragAction::COPY);
+    let t = task.clone();
+    drag.connect_prepare(move |_, _, _| {
+        let p = t.borrow().file_path.clone()?;
+        let file = gtk::gio::File::for_path(p);
+        Some(gdk::ContentProvider::for_value(
+            &gdk::FileList::from_array(&[file]).to_value(),
+        ))
+    });
+    root.add_controller(drag);
+
+    let card = Card {
+        root,
+        picture,
+        title,
+        subtitle,
+        progress,
+    };
+    update_card(&card, &task.borrow());
+    card
+}
+
+pub fn build(a: &App) -> adw::ApplicationWindow {
+    let win = adw::ApplicationWindow::builder()
+        .application(&a.gtk)
+        .title(crate::config::APP_NAME)
+        .default_width(1000)
+        .default_height(640)
+        .build();
+
+    let flow = gtk::FlowBox::builder()
+        .valign(gtk::Align::Start)
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .max_children_per_line(12)
+        .row_spacing(10)
+        .column_spacing(10)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_top(12)
+        .margin_bottom(12)
+        .build();
+    let cards: Rc<RefCell<HashMap<u64, Card>>> = Rc::new(RefCell::new(HashMap::new()));
+    for t in a.tasks.borrow().iter().rev() {
+        let c = build_card(t);
+        flow.insert(&c.root, 0);
+        cards.borrow_mut().insert(t.borrow().id, c);
+    }
+
+    let empty = adw::StatusPage::builder()
+        .icon_name("applets-screenshooter")
+        .title(crate::config::APP_NAME)
+        .description("Capture with the menu on the left, the tray icon or your hotkeys.\nDrop files here to upload them.")
+        .build();
+    let stack = gtk::Stack::new();
+    stack.add_named(&empty, Some("empty"));
+    stack.add_named(
+        &gtk::ScrolledWindow::builder()
+            .child(&flow)
+            .vexpand(true)
+            .build(),
+        Some("tasks"),
+    );
+    stack.set_visible_child_name(if a.tasks.borrow().is_empty() {
+        "empty"
+    } else {
+        "tasks"
+    });
+
+    {
+        let flow = flow.downgrade();
+        let stack = stack.downgrade();
+        let cards = cards.clone();
+        a.on_task(move |t, is_new| {
+            let (Some(flow), Some(stack)) = (flow.upgrade(), stack.upgrade()) else {
+                return;
+            };
+            let id = t.borrow().id;
+            if is_new {
+                let c = build_card(t);
+                flow.insert(&c.root, 0);
+                cards.borrow_mut().insert(id, c);
+                stack.set_visible_child_name("tasks");
+            } else if let Some(c) = cards.borrow().get(&id) {
+                update_card(c, &t.borrow());
+            }
+        });
+    }
+    {
+        // Removing from list.
+        let flow = flow.downgrade();
+        let cards = cards.clone();
+        a.on_history_changed(move || {
+            let Some(flow) = flow.upgrade() else { return };
+            let live: Vec<u64> = app().tasks.borrow().iter().map(|t| t.borrow().id).collect();
+            cards.borrow_mut().retain(|id, c| {
+                let keep = live.contains(id);
+                if !keep {
+                    flow.remove(&c.root);
+                }
+                keep
+            });
+        });
+    }
+
+    // Drop files anywhere on the window to upload.
+    let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+    target.connect_drop(|_, v, _, _| {
+        let Ok(files) = v.get::<gdk::FileList>() else {
+            return false;
+        };
+        let paths: Vec<_> = files.files().iter().filter_map(|f| f.path()).collect();
+        let s = app().config.borrow().app.default_task.clone();
+        crate::task::glib_spawn(async move {
+            for p in paths {
+                crate::task::upload_file(p, s.clone()).await;
+            }
+        });
+        true
+    });
+    stack.add_controller(target);
+
+    let split = adw::OverlaySplitView::new();
+    split.set_sidebar(Some(&sidebar(a)));
+    split.set_content(Some(&stack));
+    split.set_min_sidebar_width(230.0);
+    split.set_max_sidebar_width(280.0);
+
+    let header = adw::HeaderBar::new();
+    let toggle = gtk::ToggleButton::builder()
+        .icon_name("sidebar-show-symbolic")
+        .active(true)
+        .tooltip_text("Toggle menu")
+        .build();
+    toggle
+        .bind_property("active", &split, "show-sidebar")
+        .bidirectional()
+        .build();
+    header.pack_start(&toggle);
+    let capture = gtk::Button::from_icon_name("camera-photo-symbolic");
+    capture.set_tooltip_text(Some("Capture region"));
+    capture.connect_clicked(|_| {
+        let a = app();
+        if let Some(w) = a.main_window.borrow().as_ref().and_then(|w| w.upgrade()) {
+            w.set_visible(false);
+        }
+        // Give the compositor time to hide the window before freezing the screen.
+        glib::timeout_add_local_once(std::time::Duration::from_millis(250), || {
+            app().run_job(Job::RectangleRegion, vec![])
+        });
+    });
+    header.pack_start(&capture);
+    let clear = gtk::Button::from_icon_name("edit-clear-all-symbolic");
+    clear.set_tooltip_text(Some("Clear finished tasks"));
+    clear.connect_clicked(|_| {
+        let a = app();
+        a.tasks.borrow_mut().retain(|t| {
+            !matches!(
+                t.borrow().status,
+                TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Stopped
+            )
+        });
+        a.history_changed();
+    });
+    header.pack_end(&clear);
+
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header);
+    view.set_content(Some(&split));
+    win.set_content(Some(&view));
+
+    let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        640.0,
+        adw::LengthUnit::Sp,
+    ));
+    bp.add_setter(&split, "collapsed", Some(&true.to_value()));
+    win.add_breakpoint(bp);
+
+    win.connect_close_request(|w| {
+        let a = app();
+        if a.config.borrow().app.run_in_background {
+            w.set_visible(false);
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    win
+}
