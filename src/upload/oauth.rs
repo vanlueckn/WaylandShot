@@ -50,6 +50,11 @@ pub fn open_browser(url: &str) {
 /// Run the full interactive authorization: opens the browser, waits for the redirect and
 /// exchanges the code. Stores tokens in `cfg`.
 pub fn authorize(cfg: &mut Value, ep: &OAuthEndpoints) -> Result<String> {
+    authorize_with(cfg, ep, open_browser)
+}
+
+/// [`authorize`] with a custom way of opening the authorization URL (tests drive the redirect).
+fn authorize_with(cfg: &mut Value, ep: &OAuthEndpoints, open: impl Fn(&str)) -> Result<String> {
     let client_id = cfg.str("client_id");
     if client_id.is_empty() {
         bail!("Enter a client ID first (create an OAuth application with the provider)");
@@ -81,7 +86,7 @@ pub fn authorize(cfg: &mut Value, ep: &OAuthEndpoints) -> Result<String> {
             q.append_pair(k, v);
         }
     }
-    open_browser(url.as_str());
+    open(url.as_str());
 
     let code = wait_for_code(&listener, &state)?;
     let mut form = vec![
@@ -211,4 +216,147 @@ pub fn access_token(cfg: &mut Value, token_url: &str) -> Result<String> {
         store_tokens(cfg, &resp)?;
     }
     Ok(cfg.str("access_token"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::sync::{Arc, Mutex};
+
+    /// Minimal token endpoint: answers every POST with `body` and records the request bodies.
+    fn token_server(body: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/token", l.local_addr().unwrap().port());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        std::thread::spawn(move || {
+            for stream in l.incoming() {
+                let mut s = stream.unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // Read headers + body (Content-Length based).
+                loop {
+                    let n = s.read(&mut chunk).unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf).to_string();
+                    if let Some(i) = text.find("\r\n\r\n") {
+                        let len = text
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= i + 4 + len {
+                            seen2.lock().unwrap().push(text[i + 4..].to_string());
+                            break;
+                        }
+                    }
+                    if n == 0 {
+                        break;
+                    }
+                }
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (url, seen)
+    }
+
+    fn form(body: &str) -> std::collections::HashMap<String, String> {
+        url::form_urlencoded::parse(body.as_bytes())
+            .into_owned()
+            .collect()
+    }
+
+    #[test]
+    fn authorization_code_flow_with_pkce_and_refresh() {
+        let (token_url, seen) =
+            token_server(r#"{"access_token":"AT1","refresh_token":"RT1","expires_in":3600}"#);
+        let ep = OAuthEndpoints {
+            auth_url: "https://auth.example/authorize",
+            token_url: &token_url,
+            scope: "files.write",
+            extra_auth_params: &[("access_type", "offline")],
+            use_pkce: true,
+            fixed_port: None,
+        };
+        let mut cfg = serde_json::json!({"client_id": "cid", "client_secret": "sec"});
+        let auth_url = Arc::new(Mutex::new(String::new()));
+        let auth_url2 = auth_url.clone();
+        // The "browser": the user approves and the provider redirects back with a code.
+        let msg = authorize_with(&mut cfg, &ep, move |u| {
+            *auth_url2.lock().unwrap() = u.to_string();
+            let parsed = url::Url::parse(u).unwrap();
+            let q: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+            let redirect = format!("{}?code=THECODE&state={}", q["redirect_uri"], q["state"]);
+            std::thread::spawn(move || {
+                let _ = reqwest::blocking::get(redirect);
+            });
+        })
+        .unwrap();
+        assert_eq!(msg, "Authorized successfully");
+
+        let u = url::Url::parse(&auth_url.lock().unwrap()).unwrap();
+        let q: std::collections::HashMap<_, _> = u.query_pairs().into_owned().collect();
+        assert_eq!(q["client_id"], "cid");
+        assert_eq!(q["response_type"], "code");
+        assert_eq!(q["scope"], "files.write");
+        assert_eq!(q["access_type"], "offline");
+        assert_eq!(q["code_challenge_method"], "S256");
+        assert!(q["redirect_uri"].starts_with("http://127.0.0.1:"));
+
+        let exchange = form(&seen.lock().unwrap()[0]);
+        assert_eq!(exchange["grant_type"], "authorization_code");
+        assert_eq!(exchange["code"], "THECODE");
+        assert_eq!(exchange["client_secret"], "sec");
+        // PKCE: S256(verifier) must equal the challenge sent to the browser.
+        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(sha2::Sha256::digest(exchange["code_verifier"].as_bytes()));
+        assert_eq!(challenge, q["code_challenge"]);
+
+        assert_eq!(cfg.str("access_token"), "AT1");
+        assert_eq!(cfg.str("refresh_token"), "RT1");
+        assert_eq!(access_token(&mut cfg, &token_url).unwrap(), "AT1");
+
+        // Expired token → refresh grant.
+        cfg.set("expires_at", now() - 10);
+        assert_eq!(access_token(&mut cfg, &token_url).unwrap(), "AT1");
+        let refresh = form(&seen.lock().unwrap()[1]);
+        assert_eq!(refresh["grant_type"], "refresh_token");
+        assert_eq!(refresh["refresh_token"], "RT1");
+        assert!(cfg.int("expires_at") > now());
+    }
+
+    #[test]
+    fn denied_authorization_is_an_error() {
+        let ep = OAuthEndpoints {
+            auth_url: "https://auth.example/authorize",
+            token_url: "http://127.0.0.1:9/never",
+            scope: "",
+            extra_auth_params: &[],
+            use_pkce: false,
+            fixed_port: None,
+        };
+        let mut cfg = serde_json::json!({"client_id": "cid"});
+        let err = authorize_with(&mut cfg, &ep, |u| {
+            let parsed = url::Url::parse(u).unwrap();
+            let q: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+            let redirect = format!(
+                "{}?error=access_denied&state={}",
+                q["redirect_uri"], q["state"]
+            );
+            std::thread::spawn(move || {
+                let _ = reqwest::blocking::get(redirect);
+            });
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("access_denied"), "{err}");
+        assert_eq!(cfg.str("access_token"), "");
+    }
 }

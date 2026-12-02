@@ -231,6 +231,11 @@ pub fn capture_active_window(cursor: bool) -> Result<(Screenshot, Option<WindowI
         let shot = capture_rect(w.rect, cursor)?;
         return Ok((shot, Some(w)));
     }
+    if comp == Compositor::Niri {
+        let (image, info) = compositor::niri_capture_focused_window(cursor)?;
+        let area = Rect::new(0, 0, image.width() as i32, image.height() as i32);
+        return Ok((Screenshot { image, area }, Some(info)));
+    }
     // KDE/GNOME: no window geometry available to clients; use the desktop tool.
     let backend = backend::Backend::current();
     if let Ok(image) = backend.capture(backend::Target::ActiveWindow, cursor) {

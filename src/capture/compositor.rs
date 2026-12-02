@@ -341,6 +341,60 @@ fn niri(cmd: &str) -> Result<Value> {
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 
+/// niri does not report where tiled windows are on screen, so the focused window is captured by
+/// niri itself (`screenshot-window`, which puts a PNG on the clipboard) and read back.
+pub fn niri_capture_focused_window(cursor: bool) -> Result<(image::RgbaImage, WindowInfo)> {
+    let focused = niri("focused-window")?;
+    if focused.is_null() {
+        bail!("No focused window");
+    }
+    let read_clipboard = || -> Option<Vec<u8>> {
+        let out = Command::new("wl-paste")
+            .args(["--no-newline", "--type", "image/png"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        (out.status.success() && !out.stdout.is_empty()).then_some(out.stdout)
+    };
+    let before = read_clipboard();
+    let status = Command::new("niri")
+        .args([
+            "msg",
+            "action",
+            "screenshot-window",
+            "--write-to-disk",
+            "false",
+        ])
+        .args(["--show-pointer", if cursor { "true" } else { "false" }])
+        .status()
+        .context("running niri msg action screenshot-window")?;
+    if !status.success() {
+        bail!("niri screenshot-window failed");
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let png = loop {
+        if let Some(data) = read_clipboard()
+            && Some(&data) != before.as_ref()
+        {
+            break data;
+        }
+        if std::time::Instant::now() > deadline {
+            bail!("niri did not deliver the window screenshot (is wl-clipboard installed?)");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let img = image::load_from_memory(&png)?.to_rgba8();
+    let info = WindowInfo {
+        title: focused["title"].as_str().unwrap_or_default().into(),
+        class: focused["app_id"].as_str().unwrap_or_default().into(),
+        rect: Rect::new(0, 0, img.width() as i32, img.height() as i32),
+        pid: focused["pid"].as_i64().unwrap_or(0),
+        floating: focused["is_floating"].as_bool().unwrap_or(false),
+    };
+    Ok((img, info))
+}
+
 /// `niri msg -j outputs` (an object keyed by connector name) → enabled outputs.
 fn niri_outputs(v: &Value) -> Vec<OutputInfo> {
     let mut out: Vec<OutputInfo> = v
