@@ -136,6 +136,7 @@ impl Compositor {
                     })
                     .collect())
             }
+            Compositor::Niri => Ok(niri_outputs(&niri("outputs")?)),
             _ => bail!("no IPC outputs"),
         }
     }
@@ -186,6 +187,11 @@ impl Compositor {
                 sway_windows(&tree, &mut out, true);
                 out.into_iter().next()
             }
+            Compositor::Niri => {
+                let outputs = niri_outputs(&niri("outputs").ok()?);
+                let workspaces = niri("workspaces").ok()?;
+                niri_window(&niri("focused-window").ok()?, &workspaces, &outputs)
+            }
             _ => None,
         }
     }
@@ -203,6 +209,14 @@ impl Compositor {
                 // Floating windows are above tiled ones.
                 out.sort_by_key(|w| !w.floating);
                 out
+            }
+            Compositor::Niri => {
+                let (Ok(outputs), Ok(workspaces), Ok(windows)) =
+                    (niri("outputs"), niri("workspaces"), niri("windows"))
+                else {
+                    return Vec::new();
+                };
+                niri_visible_windows(&windows, &workspaces, &niri_outputs(&outputs))
             }
             _ => Vec::new(),
         }
@@ -327,6 +341,94 @@ fn niri(cmd: &str) -> Result<Value> {
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 
+/// `niri msg -j outputs` (an object keyed by connector name) → enabled outputs.
+fn niri_outputs(v: &Value) -> Vec<OutputInfo> {
+    let mut out: Vec<OutputInfo> = v
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, o)| {
+            let l = o.get("logical").filter(|l| !l.is_null())?;
+            Some(OutputInfo {
+                name: name.clone(),
+                description: format!(
+                    "{} {}",
+                    o["make"].as_str().unwrap_or(""),
+                    o["model"].as_str().unwrap_or("")
+                ),
+                rect: json_rect(l),
+                scale: l["scale"].as_f64().unwrap_or(1.0),
+            })
+        })
+        .collect();
+    out.sort_by_key(|o| (o.rect.x, o.rect.y));
+    out
+}
+
+fn pair(v: &Value) -> Option<(f64, f64)> {
+    Some((v.get(0)?.as_f64()?, v.get(1)?.as_f64()?))
+}
+
+/// Screen rectangle of a niri window (niri ≥ 25.05 reports `layout` in its IPC). Windows on
+/// inactive workspaces or scrolled out of view have no `tile_pos_in_workspace_view`.
+fn niri_window(w: &Value, workspaces: &Value, outputs: &[OutputInfo]) -> Option<WindowInfo> {
+    let layout = &w["layout"];
+    let (tx, ty) = pair(&layout["tile_pos_in_workspace_view"])?;
+    let (ox, oy) = pair(&layout["window_offset_in_tile"]).unwrap_or((0.0, 0.0));
+    let (ww, wh) = pair(&layout["window_size"])?;
+    let ws_id = w["workspace_id"].as_u64()?;
+    let ws = workspaces
+        .as_array()?
+        .iter()
+        .find(|ws| ws["id"].as_u64() == Some(ws_id))?;
+    let output = outputs
+        .iter()
+        .find(|o| Some(o.name.as_str()) == ws["output"].as_str())?;
+    Some(WindowInfo {
+        title: w["title"].as_str().unwrap_or_default().into(),
+        class: w["app_id"].as_str().unwrap_or_default().into(),
+        rect: Rect::new(
+            output.rect.x + (tx + ox).round() as i32,
+            output.rect.y + (ty + oy).round() as i32,
+            ww.round() as i32,
+            wh.round() as i32,
+        ),
+        pid: w["pid"].as_i64().unwrap_or(0),
+        floating: w["is_floating"].as_bool().unwrap_or(false),
+    })
+}
+
+/// Windows on the active workspace of each output; floating and focused windows first.
+fn niri_visible_windows(
+    windows: &Value,
+    workspaces: &Value,
+    outputs: &[OutputInfo],
+) -> Vec<WindowInfo> {
+    let active: Vec<u64> = workspaces
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|ws| ws["is_active"].as_bool() == Some(true))
+        .filter_map(|ws| ws["id"].as_u64())
+        .collect();
+    let mut list: Vec<(bool, WindowInfo)> = windows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| {
+            w["workspace_id"]
+                .as_u64()
+                .is_some_and(|id| active.contains(&id))
+        })
+        .filter_map(|w| {
+            let focused = w["is_focused"].as_bool() == Some(true);
+            niri_window(w, workspaces, outputs).map(|info| (focused, info))
+        })
+        .collect();
+    list.sort_by_key(|(focused, w)| (!w.floating, !*focused));
+    list.into_iter().map(|(_, w)| w).collect()
+}
+
 fn sway_windows(node: &Value, out: &mut Vec<WindowInfo>, focused_only: bool) {
     let is_window = node["type"] == "con" || node["type"] == "floating_con";
     if is_window && (node["pid"].is_number()) && node["visible"].as_bool().unwrap_or(false) {
@@ -355,5 +457,116 @@ fn sway_windows(node: &Value, out: &mut Vec<WindowInfo>, focused_only: bool) {
         for child in node[key].as_array().into_iter().flatten() {
             sway_windows(child, out, focused_only);
         }
+    }
+}
+
+#[cfg(test)]
+mod niri_tests {
+    use super::*;
+
+    fn sample() -> (Value, Value, Value) {
+        let outputs = serde_json::json!({
+            "DP-1": {"name": "DP-1", "make": "Dell", "model": "U2720Q",
+                     "logical": {"x": 0, "y": 0, "width": 2560, "height": 1440, "scale": 1.5, "transform": "Normal"}},
+            "HDMI-A-1": {"name": "HDMI-A-1", "make": "LG", "model": "TV",
+                         "logical": {"x": 2560, "y": 0, "width": 1920, "height": 1080, "scale": 1.0, "transform": "Normal"}},
+            "eDP-1": {"name": "eDP-1", "make": "BOE", "model": "x", "logical": null}
+        });
+        let workspaces = serde_json::json!([
+            {"id": 1, "idx": 1, "output": "DP-1", "is_active": true, "is_focused": false},
+            {"id": 2, "idx": 1, "output": "HDMI-A-1", "is_active": true, "is_focused": true},
+            {"id": 3, "idx": 2, "output": "HDMI-A-1", "is_active": false, "is_focused": false}
+        ]);
+        let windows = serde_json::json!([
+            {"id": 10, "title": "Editor", "app_id": "code", "pid": 100, "workspace_id": 2,
+             "is_focused": true, "is_floating": false,
+             "layout": {"pos_in_scrolling_layout": [1, 1], "tile_size": [960.0, 1040.0],
+                        "window_size": [956, 1036], "tile_pos_in_workspace_view": [16.0, 20.0],
+                        "window_offset_in_tile": [2.0, 2.0]}},
+            {"id": 11, "title": "Hidden", "app_id": "x", "pid": 101, "workspace_id": 3,
+             "is_focused": false, "is_floating": false,
+             "layout": {"window_size": [800, 600], "tile_pos_in_workspace_view": [0.0, 0.0],
+                        "window_offset_in_tile": [0.0, 0.0]}},
+            {"id": 12, "title": "Off-screen column", "app_id": "y", "pid": 102, "workspace_id": 1,
+             "is_focused": false, "is_floating": false,
+             "layout": {"window_size": [800, 600], "tile_pos_in_workspace_view": null,
+                        "window_offset_in_tile": [0.0, 0.0]}},
+            {"id": 13, "title": "Float", "app_id": "pavucontrol", "pid": 103, "workspace_id": 1,
+             "is_focused": false, "is_floating": true,
+             "layout": {"window_size": [600, 400], "tile_pos_in_workspace_view": [100.5, 200.0],
+                        "window_offset_in_tile": [0.0, 0.0]}}
+        ]);
+        (outputs, workspaces, windows)
+    }
+
+    #[test]
+    fn outputs_skip_disabled_and_sort() {
+        let (o, _, _) = sample();
+        let outs = niri_outputs(&o);
+        assert_eq!(outs.len(), 2);
+        assert_eq!(outs[0].name, "DP-1");
+        assert_eq!(outs[0].rect, Rect::new(0, 0, 2560, 1440));
+        assert_eq!(outs[0].scale, 1.5);
+        assert_eq!(outs[1].rect, Rect::new(2560, 0, 1920, 1080));
+    }
+
+    #[test]
+    fn focused_window_in_global_coordinates() {
+        let (o, ws, w) = sample();
+        let outs = niri_outputs(&o);
+        let win = niri_window(&w[0], &ws, &outs).unwrap();
+        assert_eq!(win.rect, Rect::new(2560 + 18, 22, 956, 1036));
+        assert_eq!(win.class, "code");
+        assert_eq!(win.pid, 100);
+    }
+
+    #[test]
+    fn visible_windows_only_active_and_on_screen() {
+        let (o, ws, w) = sample();
+        let list = niri_visible_windows(&w, &ws, &niri_outputs(&o));
+        let titles: Vec<_> = list.iter().map(|w| w.title.as_str()).collect();
+        assert_eq!(titles, ["Float", "Editor"]);
+        assert_eq!(list[0].rect, Rect::new(101, 200, 600, 400));
+    }
+}
+
+#[cfg(test)]
+mod sway_tests {
+    use super::*;
+
+    #[test]
+    fn tree_windows_with_title_bar_and_focus() {
+        let tree = serde_json::json!({
+            "type": "root", "nodes": [{
+                "type": "output", "name": "DP-1", "nodes": [{
+                    "type": "workspace", "name": "1",
+                    "nodes": [
+                        {"type": "con", "pid": 1, "visible": true, "focused": true, "name": "term",
+                         "app_id": "foot", "rect": {"x": 0, "y": 30, "width": 800, "height": 570},
+                         "deco_rect": {"x": 0, "y": 0, "width": 800, "height": 30}, "nodes": []},
+                        {"type": "con", "pid": 2, "visible": false, "name": "hidden tab",
+                         "app_id": "x", "rect": {"x": 0, "y": 0, "width": 1, "height": 1},
+                         "deco_rect": {"x": 0, "y": 0, "width": 0, "height": 0}, "nodes": []}
+                    ],
+                    "floating_nodes": [
+                        {"type": "floating_con", "pid": 3, "visible": true, "name": "xterm",
+                         "app_id": null, "window_properties": {"class": "XTerm"},
+                         "rect": {"x": 100, "y": 100, "width": 300, "height": 200},
+                         "deco_rect": {"x": 0, "y": 0, "width": 300, "height": 0}, "nodes": []}
+                    ]
+                }]
+            }]
+        });
+        let mut all = Vec::new();
+        sway_windows(&tree, &mut all, false);
+        assert_eq!(all.len(), 2);
+        let term = all.iter().find(|w| w.class == "foot").unwrap();
+        assert_eq!(term.rect, Rect::new(0, 0, 800, 600));
+        let xterm = all.iter().find(|w| w.class == "XTerm").unwrap();
+        assert!(xterm.floating);
+        let mut focused = Vec::new();
+        sway_windows(&tree, &mut focused, true);
+        assert_eq!(focused.len(), 1);
+        assert_eq!(focused[0].title, "term");
     }
 }
