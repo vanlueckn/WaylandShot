@@ -330,7 +330,7 @@ fn sidebar(a: &App) -> gtk::Widget {
 fn about(_a: &App) {
     let about = adw::AboutDialog::builder()
         .application_name(crate::config::APP_NAME)
-        .application_icon("applets-screenshooter")
+        .application_icon(crate::config::app_icon_name())
         .version(env!("CARGO_PKG_VERSION"))
         .comments(
             "Screen capture, file sharing and productivity tool for Wayland, inspired by ShareX.",
@@ -662,7 +662,7 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
     }
 
     let empty = adw::StatusPage::builder()
-        .icon_name("applets-screenshooter")
+        .icon_name(crate::config::app_icon_name())
         .title(crate::config::APP_NAME)
         .description("Capture with the menu on the left, the tray icon or your hotkeys.\nDrop files here to upload them.")
         .build();

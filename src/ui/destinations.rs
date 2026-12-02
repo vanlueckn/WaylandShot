@@ -816,6 +816,11 @@ pub fn open_custom(a: &App) {
                 lg.remove(&r);
             }
             let items = app().config.borrow().uploaders.custom_uploaders.clone();
+            lg.set_description(
+                items
+                    .is_empty()
+                    .then_some("No custom uploaders yet. Create one or import a .sxcu file."),
+            );
             for (i, item) in items.iter().enumerate() {
                 let row = adw::ActionRow::builder()
                     .title(glib::markup_escape_text(&item.name).as_str())

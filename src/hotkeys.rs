@@ -45,6 +45,7 @@ pub fn config_snippet(compositor: &str, cfg: &HotkeysConfig) -> String {
     let mut out = String::new();
     let comment = match compositor {
         "niri" => "//",
+        "hyprland-lua" => "--",
         _ => "#",
     };
     out.push_str(&format!("{comment} WaylandShot key bindings (generated)\n"));
@@ -61,6 +62,19 @@ pub fn config_snippet(compositor: &str, cfg: &HotkeysConfig) -> String {
         let cmd = command_for(i, h);
         let line = match compositor {
             "hyprland" => format!("bind = {}, {key}, exec, {cmd}", mods.join(" ")),
+            "hyprland-lua" => {
+                let combo = mods
+                    .iter()
+                    .cloned()
+                    .chain(std::iter::once(key.clone()))
+                    .collect::<Vec<_>>()
+                    .join(" + ");
+                format!(
+                    "hl.bind({}, hl.dsp.exec_cmd({}))",
+                    lua_string(&combo),
+                    lua_string(&cmd)
+                )
+            }
             "sway" | "i3" => {
                 let m: Vec<String> = mods
                     .iter()
@@ -110,6 +124,18 @@ pub fn config_snippet(compositor: &str, cfg: &HotkeysConfig) -> String {
         out.push_str("}\n");
     }
     out
+}
+
+fn lua_string(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Whether Hyprland is configured with Lua (`hyprland.lua`, Hyprland ≥ 0.55) instead of hyprlang.
+pub fn hyprland_uses_lua() -> bool {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".config")));
+    base.is_some_and(|b| b.join("hypr/hyprland.lua").exists())
 }
 
 /// Register all enabled workflows with the GlobalShortcuts portal and dispatch activations.
@@ -212,6 +238,11 @@ mod tests {
         assert!(
             n.contains("Ctrl+Shift+Print { spawn \"waylandshot\" \"region\"; }"),
             "{n}"
+        );
+        let l = config_snippet("hyprland-lua", &cfg);
+        assert!(
+            l.contains(r#"hl.bind("CTRL + SHIFT + Print", hl.dsp.exec_cmd("waylandshot region"))"#),
+            "{l}"
         );
     }
 }

@@ -131,7 +131,7 @@ jobs:
         run: |
           mkdir -p dist
           cp target/dist/waylandshot dist/
-          cp README.md LICENSE dist/ 2>/dev/null || true
+          cp -r README.md LICENSE install.sh data dist/
           tar -C dist -czf waylandshot-x86_64-linux.tar.gz .
 
       - uses: actions/upload-artifact@v4

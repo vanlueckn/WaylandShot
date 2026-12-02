@@ -778,7 +778,8 @@ fn set_autostart(on: bool) {
         let _ = std::fs::write(
             &p,
             format!(
-                "[Desktop Entry]\nType=Application\nName=WaylandShot\nExec={exe} --background\nIcon=applets-screenshooter\nX-GNOME-Autostart-enabled=true\n"
+                "[Desktop Entry]\nType=Application\nName=WaylandShot\nExec={exe} --background\nIcon={icon}\nX-GNOME-Autostart-enabled=true\n",
+                icon = crate::config::app_icon_name()
             ),
         );
     } else {

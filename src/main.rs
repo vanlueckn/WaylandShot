@@ -72,6 +72,7 @@ fn main() -> std::process::ExitCode {
                     match capture::Compositor::detect() {
                         capture::Compositor::Sway => "sway",
                         capture::Compositor::Niri => "niri",
+                        _ if hotkeys::hyprland_uses_lua() => "hyprland-lua",
                         _ => "hyprland",
                     }
                     .to_string()

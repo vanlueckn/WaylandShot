@@ -262,11 +262,16 @@ fn config_dialog(a: &App) {
     let (win, view, _) = crate::ui::tool_window(&a.gtk, "Compositor key bindings", 720, 480);
     let stack = adw::ViewStack::new();
     let cfg = a.config.borrow().hotkeys.clone();
-    for (id, title) in [
+    let mut tabs = vec![
         ("hyprland", "Hyprland"),
+        ("hyprland-lua", "Hyprland (Lua)"),
         ("sway", "Sway / i3"),
         ("niri", "niri"),
-    ] {
+    ];
+    if crate::hotkeys::hyprland_uses_lua() {
+        tabs.swap(0, 1);
+    }
+    for (id, title) in tabs {
         let text = crate::hotkeys::config_snippet(id, &cfg);
         let tv = gtk::TextView::builder()
             .editable(false)

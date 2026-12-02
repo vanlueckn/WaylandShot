@@ -105,7 +105,7 @@ impl ksni::Tray for WsTray {
         } else if self.snap.busy {
             "emblem-synchronizing".into()
         } else {
-            "applets-screenshooter".into()
+            crate::config::app_icon_name().into()
         }
     }
     fn tool_tip(&self) -> ksni::ToolTip {

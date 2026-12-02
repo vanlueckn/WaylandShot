@@ -1,0 +1,30 @@
+[Desktop Entry]
+Type=Application
+Name=WaylandShot
+GenericName=Screenshot and upload tool
+Comment=Capture, annotate, record and upload screenshots (ShareX for Wayland)
+Exec=waylandshot %F
+Icon=dev.waylandshot.WaylandShot
+Terminal=false
+Categories=Graphics;Photography;
+Keywords=screenshot;screen;capture;record;upload;sharex;ocr;
+StartupNotify=true
+DBusActivatable=false
+MimeType=application/x-sharex-custom-uploader;
+Actions=region;fullscreen;window;record;
+
+[Desktop Action region]
+Name=Capture region
+Exec=waylandshot region
+
+[Desktop Action fullscreen]
+Name=Capture entire screen
+Exec=waylandshot fullscreen
+
+[Desktop Action window]
+Name=Capture active window
+Exec=waylandshot active-window
+
+[Desktop Action record]
+Name=Start/stop screen recording
+Exec=waylandshot record

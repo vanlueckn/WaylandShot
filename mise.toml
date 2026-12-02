@@ -16,4 +16,8 @@ run = "cargo nextest run"
 run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings"]
 
 [tasks.release]
-run = "cargo build --release"
+run = "cargo build --profile dist"
+
+[tasks.install]
+depends = ["release"]
+run = "./install.sh"

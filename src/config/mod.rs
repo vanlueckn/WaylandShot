@@ -116,3 +116,25 @@ impl Config {
         }
     }
 }
+
+/// Icon name for windows, tray and notifications: the bundled app icon when it is installed
+/// in a hicolor theme, otherwise a generic screenshot icon from the current theme.
+pub fn app_icon_name() -> &'static str {
+    static NAME: once_cell::sync::Lazy<&'static str> = once_cell::sync::Lazy::new(|| {
+        let mut dirs: Vec<PathBuf> = dirs::data_dir().into_iter().collect();
+        let sys =
+            std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+        dirs.extend(std::env::split_paths(&sys));
+        let installed = dirs.iter().any(|d| {
+            d.join("icons/hicolor/scalable/apps")
+                .join(format!("{APP_ID}.svg"))
+                .exists()
+        });
+        if installed {
+            APP_ID
+        } else {
+            "applets-screenshooter"
+        }
+    });
+    *NAME
+}
