@@ -3,26 +3,43 @@
 
 use image::RgbaImage;
 
-/// Per-row fingerprints (sampled), used to find vertical overlaps quickly.
-fn row_hashes(img: &RgbaImage) -> Vec<u64> {
+/// Per-row signatures: luminance sampled at up to 128 columns, ignoring a margin on both sides
+/// (scrollbars).
+fn row_signatures(img: &RgbaImage) -> Vec<Vec<u8>> {
     let w = img.width();
-    // Ignore a margin on both sides (scrollbars) and sample every few pixels.
     let x0 = w / 20;
-    let x1 = w - w / 20 - 16.min(w / 10);
+    let x1 = (w - w / 20 - 16.min(w / 10)).max(x0 + 1);
+    let n = (x1 - x0).min(128);
     (0..img.height())
         .map(|y| {
-            let mut h: u64 = 1469598103934665603;
-            let mut x = x0;
-            while x < x1.max(x0 + 1) {
-                let p = img.get_pixel(x.min(w - 1), y).0;
-                for c in &p[..3] {
-                    h = (h ^ *c as u64).wrapping_mul(1099511628211);
-                }
-                x += 2;
-            }
-            h
+            (0..n)
+                .map(|i| {
+                    let x = (x0 + i * (x1 - x0) / n).min(w - 1);
+                    let p = img.get_pixel(x, y).0;
+                    ((p[0] as u32 * 3 + p[1] as u32 * 6 + p[2] as u32) / 10) as u8
+                })
+                .collect()
         })
         .collect()
+}
+
+/// Rows match when they differ only slightly (compositor effects such as the screenshot flash
+/// of GNOME tint whole frames a little).
+fn rows_match(a: &[u8], b: &[u8]) -> bool {
+    // A uniform brightness shift between the rows is ignored.
+    let n = a.len().max(1) as i32;
+    let shift = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| *x as i32 - *y as i32)
+        .sum::<i32>()
+        / n;
+    let total: i32 = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| (*x as i32 - *y as i32 - shift).abs())
+        .sum();
+    total <= 4 * n
 }
 
 /// Find how many pixels `next` is scrolled relative to `prev` (0 = no movement / no match).
@@ -30,31 +47,31 @@ pub fn find_scroll_offset(prev: &RgbaImage, next: &RgbaImage) -> u32 {
     if prev.dimensions() != next.dimensions() {
         return 0;
     }
-    let (a, b) = (row_hashes(prev), row_hashes(next));
+    let (a, b) = (row_signatures(prev), row_signatures(next));
     let h = a.len();
-    if a == b {
+    if a.iter().zip(&b).all(|(x, y)| rows_match(x, y)) {
         return 0;
     }
+    // Rows that look like their predecessor (blank lines) match anything; skip them.
+    let informative: Vec<usize> = (0..h)
+        .filter(|&i| i == 0 || !rows_match(&b[i], &b[i - 1]))
+        .collect();
     let min_overlap = (h / 8).max(8);
     let mut best = (0usize, 0.0f64);
     for dy in 1..h.saturating_sub(min_overlap) {
         let overlap = h - dy;
-        // Compare prev[dy..] with next[..overlap], skipping uniform rows that match anything.
-        let mut matches = 0usize;
-        let mut informative = 0usize;
-        for i in 0..overlap {
-            if i > 0 && b[i] == b[i - 1] {
-                continue;
-            }
-            informative += 1;
-            if a[dy + i] == b[i] {
+        let rows = informative.iter().take_while(|&&i| i < overlap);
+        let (mut matches, mut count) = (0usize, 0usize);
+        for &i in rows {
+            count += 1;
+            if rows_match(&a[dy + i], &b[i]) {
                 matches += 1;
             }
         }
-        if informative < 4 {
+        if count < 4 {
             continue;
         }
-        let score = matches as f64 / informative as f64;
+        let score = matches as f64 / count as f64;
         if score > best.1 + 1e-9 {
             best = (dy, score);
         }
@@ -116,8 +133,12 @@ mod tests {
 
     fn page(total: u32, w: u32) -> RgbaImage {
         RgbaImage::from_fn(w, total, |x, y| {
-            let v = ((y * 37) ^ (y / 3 * 11) ^ (x / 8)) as u8;
-            image::Rgba([v, (y % 251) as u8, (y / 251) as u8, 255])
+            // Pseudo-random per 4×1 block: every row is distinct, like real content.
+            let mut h = (x / 4).wrapping_mul(0x9E37_79B9) ^ y.wrapping_mul(0x85EB_CA6B);
+            h ^= h >> 15;
+            h = h.wrapping_mul(0xC2B2_AE35);
+            h ^= h >> 13;
+            image::Rgba([h as u8, (h >> 8) as u8, (h >> 16) as u8, 255])
         })
     }
 
@@ -137,5 +158,18 @@ mod tests {
         let out = stitch(&frames).unwrap();
         assert_eq!(out.height(), 600);
         assert_eq!(out, full);
+    }
+
+    #[test]
+    fn tolerates_a_slight_tint() {
+        let full = page(600, 120);
+        let frame = |y: u32| image::imageops::crop_imm(&full, 0, y, 120, 200).to_image();
+        let mut tinted = frame(70);
+        for p in tinted.pixels_mut() {
+            for c in &mut p.0[..3] {
+                *c = (*c as u32 * 96 / 100 + 10).min(255) as u8;
+            }
+        }
+        assert_eq!(find_scroll_offset(&frame(0), &tinted), 70);
     }
 }

@@ -8,6 +8,7 @@ use crate::overlay::{self, Mode, Selection};
 use crate::task::{self, blocking, glib_spawn};
 use crate::ui::dialogs;
 use gtk::glib;
+use gtk::prelude::*;
 use image::RgbaImage;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -164,23 +165,19 @@ async fn start_recording(settings: TaskSettings, gif: bool, target: Mode) {
             None => return,
         },
         _ => {
-            if !Compositor::detect().supports_wlr_screencopy() {
-                // Portal-based recorders choose the area in their own dialog.
-                (Rect::new(0, 0, 0, 0), None)
+            // Portal-based recorders (KDE/GNOME) capture a whole monitor; the recording is
+            // cropped to the selected region afterwards.
+            let windows = blocking(|| Compositor::detect().windows()).await;
+            let mut opts = overlay::Options::from_settings(Mode::RegionLight, &settings.capture);
+            opts.detect_windows = true;
+            opts.hint = if gif {
+                "Select a region to record as GIF".into()
             } else {
-                let windows = blocking(|| Compositor::detect().windows()).await;
-                let mut opts =
-                    overlay::Options::from_settings(Mode::RegionLight, &settings.capture);
-                opts.detect_windows = true;
-                opts.hint = if gif {
-                    "Select a region to record as GIF".into()
-                } else {
-                    "Select a region to record".into()
-                };
-                match select(None, windows, opts).await {
-                    Selection::Region { rect, .. } => (rect, None),
-                    _ => return,
-                }
+                "Select a region to record".into()
+            };
+            match select(None, windows, opts).await {
+                Selection::Region { rect, .. } => (rect, None),
+                _ => return,
             }
         }
     };
@@ -217,7 +214,7 @@ async fn scrolling_capture(settings: TaskSettings) {
     let max_frames = settings.capture.scrolling_max_frames.max(2);
     let interval = Duration::from_millis(settings.capture.scrolling_delay_ms.max(100));
     let auto = blocking(crate::scrolling::auto_scroll).await;
-    let stop = dialogs::scrolling_controls(&app(), auto);
+    let (stop, controls) = dialogs::scrolling_controls(&app(), auto);
     if !auto {
         notify::show(
             "Scrolling capture",
@@ -229,7 +226,20 @@ async fn scrolling_capture(settings: TaskSettings) {
     let mut frames: Vec<RgbaImage> = Vec::new();
     let mut unchanged = 0;
     while frames.len() < max_frames as usize && !stop.get() {
-        match blocking(move || capture::capture_rect(rect, false)).await {
+        // Keep the controls out of the frames: they may overlap the area (always on desktops
+        // without layer-shell, where the compositor places them).
+        controls.set_visible(false);
+        glib::timeout_future(Duration::from_millis(150)).await;
+        let shot = blocking(move || capture::capture_rect(rect, false)).await;
+        log::debug!(
+            "Scrolling capture: frame {} ok={}",
+            frames.len(),
+            shot.is_ok()
+        );
+        if !stop.get() {
+            controls.set_visible(true);
+        }
+        match shot {
             Ok(s) => {
                 if frames.last().is_some_and(|l| *l == s.image) {
                     unchanged += 1;
@@ -241,7 +251,11 @@ async fn scrolling_capture(settings: TaskSettings) {
                     frames.push(s.image);
                 }
             }
-            Err(e) => return report("Scrolling capture failed", e),
+            Err(e) => {
+                stop.set(true);
+                controls.close();
+                return report("Scrolling capture failed", e);
+            }
         }
         if auto {
             blocking(crate::scrolling::auto_scroll).await;
@@ -249,8 +263,18 @@ async fn scrolling_capture(settings: TaskSettings) {
         glib::timeout_future(interval).await;
     }
     stop.set(true);
+    controls.close();
+    log::info!("Scrolling capture: stitching {} frames", frames.len());
+    if let Some(dir) = std::env::var_os("WAYLANDSHOT_DEBUG_SNAPSHOT_DIR") {
+        for (i, f) in frames.iter().enumerate() {
+            let _ = f.save(std::path::Path::new(&dir).join(format!("scroll-{i:02}.png")));
+        }
+    }
     let Some(img) = blocking(move || crate::scrolling::stitch(&frames)).await else {
-        return;
+        return report(
+            "Scrolling capture",
+            anyhow::anyhow!("Nothing was captured (the content did not change)"),
+        );
     };
     task::process_image(img, settings, window).await;
 }

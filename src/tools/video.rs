@@ -319,6 +319,83 @@ pub fn gif_from_video(input: &Path, output: &Path, fps: u32, width: u32) -> anyh
     r
 }
 
+/// `crop` filter that cuts `region` (logical, relative to the recorded monitor of logical size
+/// `monitor`) out of a video of `video` pixels. Even sizes, clamped to the frame.
+pub fn crop_filter(region: (i32, i32, i32, i32), monitor: (i32, i32), video: (u32, u32)) -> String {
+    let sx = video.0 as f64 / monitor.0.max(1) as f64;
+    let sy = video.1 as f64 / monitor.1.max(1) as f64;
+    let x = ((region.0 as f64 * sx).round() as i64).clamp(0, video.0 as i64 - 2);
+    let y = ((region.1 as f64 * sy).round() as i64).clamp(0, video.1 as i64 - 2);
+    let w = ((region.2 as f64 * sx).round() as i64)
+        .min(video.0 as i64 - x)
+        .max(2)
+        / 2
+        * 2;
+    let h = ((region.3 as f64 * sy).round() as i64)
+        .min(video.1 as i64 - y)
+        .max(2)
+        / 2
+        * 2;
+    format!("crop={w}:{h}:{x}:{y}")
+}
+
+/// Video stream size via ffprobe.
+pub fn probe_size(path: &Path) -> anyhow::Result<(u32, u32)> {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .context("cannot run ffprobe (is ffmpeg installed?)")?;
+    let txt = String::from_utf8_lossy(&out.stdout);
+    let mut it = txt.trim().split(',').map(|v| v.trim().parse::<u32>());
+    match (it.next(), it.next()) {
+        (Some(Ok(w)), Some(Ok(h))) => Ok((w, h)),
+        _ => bail!(
+            "no video size: {}",
+            tail(&String::from_utf8_lossy(&out.stderr), 300)
+        ),
+    }
+}
+
+/// Crop a recording in place (re-encodes video, copies audio).
+pub fn crop_video_in_place(
+    path: &Path,
+    region: (i32, i32, i32, i32),
+    monitor: (i32, i32),
+) -> anyhow::Result<()> {
+    let size = probe_size(path)?;
+    let filter = crop_filter(region, monitor, size);
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+    let tmp = path.with_extension(format!("crop.{ext}"));
+    let r = run_simple(&[
+        s("-y"),
+        s("-v"),
+        s("error"),
+        s("-i"),
+        path.to_string_lossy().into_owned(),
+        s("-vf"),
+        filter,
+        s("-c:a"),
+        s("copy"),
+        tmp.to_string_lossy().into_owned(),
+    ]);
+    if let Err(e) = r {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 fn run_simple(args: &[String]) -> anyhow::Result<()> {
     let out = Command::new("ffmpeg")
         .args(args)
@@ -1018,6 +1095,24 @@ pub fn open_video_thumbnailer(app: &impl IsA<gtk::Application>, file: Option<Pat
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn crop_filter_scales_and_clamps() {
+        assert_eq!(
+            crop_filter((100, 50, 401, 301), (1600, 900), (1600, 900)),
+            "crop=400:300:100:50"
+        );
+        // HiDPI: video has twice the logical size.
+        assert_eq!(
+            crop_filter((100, 50, 400, 300), (1600, 900), (3200, 1800)),
+            "crop=800:600:200:100"
+        );
+        // Region sticking out of the frame is clamped.
+        assert_eq!(
+            crop_filter((1500, 800, 400, 300), (1600, 900), (1600, 900)),
+            "crop=100:100:1500:800"
+        );
+    }
+
     use super::*;
 
     fn joined(a: &[String]) -> String {

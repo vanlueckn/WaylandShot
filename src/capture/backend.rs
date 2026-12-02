@@ -74,8 +74,13 @@ impl Backend {
             Backend::Portal => match target {
                 Target::All => portal(),
                 Target::ActiveWindow => {
-                    if has_program("spectacle") {
+                    let gnome = super::Compositor::detect() == super::Compositor::Gnome;
+                    if gnome && has_program("gnome-screenshot") {
+                        gnome_screenshot(target, cursor)
+                    } else if has_program("spectacle") {
                         spectacle(target, cursor)
+                    } else if has_program("gnome-screenshot") {
+                        gnome_screenshot(target, cursor)
                     } else {
                         bail!("The portal cannot capture a single window non-interactively")
                     }

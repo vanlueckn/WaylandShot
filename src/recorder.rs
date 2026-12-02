@@ -23,6 +23,8 @@ pub struct Recording {
     pub started: Instant,
     windows: Vec<gtk::Window>,
     timer: Option<glib::SourceId>,
+    /// Portal recordings capture a whole monitor: (region relative to it, monitor size) to crop.
+    crop: Option<((i32, i32, i32, i32), (i32, i32))>,
 }
 
 fn resolve_backend(b: RecorderBackend) -> Result<RecorderBackend> {
@@ -163,7 +165,11 @@ impl Recording {
             &raw_path.to_string_lossy(),
             portal,
         );
-        log::info!("Starting recorder: {prog} {}", args.join(" "));
+        log::info!(
+            "Starting recorder for {rect:?} (crop: {}): {prog} {}",
+            portal && output.is_none(),
+            args.join(" ")
+        );
         let child = Command::new(&prog)
             .args(&args)
             .stdin(Stdio::null())
@@ -184,7 +190,18 @@ impl Recording {
             started: Instant::now(),
             windows: Vec::new(),
             timer: None,
+            crop: None,
         };
+        if portal
+            && output.is_none()
+            && let Some(mon) = monitor_for(rect)
+            && rect != mon
+        {
+            rec.crop = Some((
+                (rect.x - mon.x, rect.y - mon.y, rect.w, rect.h),
+                (mon.w, mon.h),
+            ));
+        }
         if output.is_none() && !portal {
             rec.windows.push(border_window(app, rect));
         }
@@ -239,6 +256,19 @@ impl Recording {
                 "Recording failed: {}",
                 status.1.lines().last().unwrap_or("no output file")
             );
+        }
+        if let Some((region, monitor)) = self.crop {
+            let raw = self.raw_path.clone();
+            crate::task::blocking(move || {
+                crate::tools::video::crop_video_in_place(&raw, region, monitor)
+            })
+            .await
+            .with_context(|| {
+                format!(
+                    "Cropping the recording to the selected region failed; the full-screen recording is kept at {}",
+                    self.raw_path.display()
+                )
+            })?;
         }
         if self.gif {
             let (input, output) = (self.raw_path.clone(), self.final_path.clone());

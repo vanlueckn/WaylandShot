@@ -470,8 +470,9 @@ pub fn drop_window(app: &App, settings: TaskSettings) {
     win.present();
 }
 
-/// Floating "Done" control for scrolling capture. Returns the stop flag.
-pub fn scrolling_controls(app: &App, auto: bool) -> Rc<Cell<bool>> {
+/// Floating "Done" control for scrolling capture. Returns the stop flag and the window (hidden
+/// while a frame is captured, since it may overlap the scrolling area).
+pub fn scrolling_controls(app: &App, auto: bool) -> (Rc<Cell<bool>>, gtk::Window) {
     use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
     let stop = Rc::new(Cell::new(false));
     let win = gtk::Window::builder()
@@ -527,7 +528,7 @@ pub fn scrolling_controls(app: &App, auto: bool) -> Rc<Cell<bool>> {
         });
     }
     win.present();
-    stop
+    (stop, win)
 }
 
 /// Auto capture settings: (interval secs, use region, repeat).
