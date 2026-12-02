@@ -143,8 +143,11 @@ impl Recording {
         } else {
             final_path.with_extension(ext)
         };
-        if let Some(parent) = raw_path.parent() {
-            std::fs::create_dir_all(parent)?;
+        for dir in [raw_path.parent(), final_path.parent()]
+            .into_iter()
+            .flatten()
+        {
+            std::fs::create_dir_all(dir)?;
         }
         let portal = !Compositor::detect().supports_wlr_screencopy();
         let mut rs = s.clone();
@@ -243,10 +246,20 @@ impl Recording {
                 self.settings.recording.gif_fps,
                 self.settings.recording.gif_width,
             );
+            if let Some(dir) = output.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let raw = input.clone();
             crate::task::blocking(move || {
                 crate::tools::video::gif_from_video(&input, &output, fps, width)
             })
-            .await?;
+            .await
+            .with_context(|| {
+                format!(
+                    "GIF conversion failed; the raw recording is kept at {}",
+                    raw.display()
+                )
+            })?;
             let _ = std::fs::remove_file(&self.raw_path);
         }
         Ok(Some(self.final_path))

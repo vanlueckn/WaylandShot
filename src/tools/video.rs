@@ -117,7 +117,8 @@ fn base_filters(fps: u32, width: u32, even: bool, lanczos: bool) -> Vec<String> 
     if width > 0 {
         let h = if even { -2 } else { -1 };
         f.push(if lanczos {
-            format!("scale={width}:{h}:flags=lanczos")
+            // GIF paths: only ever shrink to the target width, never upscale small recordings.
+            format!("scale=min(iw\\,{width}):{h}:flags=lanczos")
         } else {
             format!("scale={width}:{h}")
         });
@@ -1074,7 +1075,7 @@ mod tests {
         ));
         assert_eq!(
             p,
-            "-hide_banner -nostdin -y -i a.mp4 -vf fps=15,scale=640:-1:flags=lanczos,palettegen=stats_mode=diff p.png"
+            "-hide_banner -nostdin -y -i a.mp4 -vf fps=15,scale=min(iw\\,640):-1:flags=lanczos,palettegen=stats_mode=diff p.png"
         );
         let e = joined(&gif_encode_args(
             Path::new("a.mp4"),

@@ -1018,6 +1018,13 @@ pub async fn process_recording(path: PathBuf, settings: TaskSettings) {
         t.file_path = Some(path.clone());
         t.status = TaskStatus::Working;
     });
+    {
+        // Preview for the task card: first frame of the GIF / video.
+        let p = path.clone();
+        if let Ok(Some(thumb)) = blocking(move || anyhow::Ok(recording_thumbnail(&p))).await {
+            update(&task, |t| t.thumbnail = Some(thumb));
+        }
+    }
     let ac = &settings.after_capture;
     if ac.copy_file_to_clipboard {
         crate::clipboard::set_file(&path);
@@ -1050,4 +1057,25 @@ pub async fn process_recording(path: PathBuf, settings: TaskSettings) {
         finish_local(&task, &settings, Some(path));
     }
     drop(a);
+}
+
+/// First frame of a recording, scaled for the task card.
+fn recording_thumbnail(path: &Path) -> Option<RgbaImage> {
+    let is_gif = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+    let img = if is_gif {
+        image::open(path).ok()?
+    } else {
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+            .arg(path)
+            .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        image::load_from_memory(&out.stdout).ok()?
+    };
+    Some(crate::imgutil::thumbnail(&img.to_rgba8(), 256, 256))
 }

@@ -274,7 +274,7 @@ pub fn cmyk_to_rgb(c: f64, m: f64, y: f64, k: f64) -> [u8; 3] {
 const MAX_RECENT: usize = 32;
 
 fn recent_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("waylandshot").join("colors.json"))
+    Some(crate::config::config_file("colors.json"))
 }
 
 /// Recently used colours, most recent first.

@@ -106,3 +106,14 @@ fn snapshot(win: &gtk::Window, out: &str) {
         Err(e) => eprintln!("snapshot failed: {e}"),
     }
 }
+
+/// Stand-in for the app's config module (the example compiles a subset of the crate).
+mod config {
+    pub fn config_file(name: &str) -> std::path::PathBuf {
+        std::env::var_os("WAYLANDSHOT_CONFIG_DIR")
+            .map(std::path::PathBuf::from)
+            .or_else(|| dirs::config_dir().map(|d| d.join("waylandshot")))
+            .unwrap_or_default()
+            .join(name)
+    }
+}

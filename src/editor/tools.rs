@@ -190,7 +190,7 @@ impl Default for EditorConfig {
 
 impl EditorConfig {
     fn path() -> Option<PathBuf> {
-        Some(dirs::config_dir()?.join("waylandshot").join("editor.json"))
+        Some(crate::config::config_file("editor.json"))
     }
 
     pub fn load() -> Self {

@@ -1346,10 +1346,7 @@ pub fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64)
 // ───────────────────────────── presets ─────────────────────────────
 
 pub fn presets_path() -> std::path::PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| ".".into())
-        .join("waylandshot")
-        .join("effects.json")
+    crate::config::config_file("effects.json")
 }
 
 pub fn load_presets() -> Vec<EffectsPreset> {

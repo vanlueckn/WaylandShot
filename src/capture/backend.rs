@@ -88,18 +88,53 @@ impl Backend {
     }
 }
 
+/// Capture programs normally finish in well under a second; a compositor that never delivers
+/// a frame (e.g. an output that is not being repainted) must not hang the capture forever.
+const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 fn run_capture(mut cmd: Command) -> Result<Vec<u8>> {
+    use std::io::Read;
+    use std::process::Stdio;
     let prog = cmd.get_program().to_string_lossy().into_owned();
-    let out = cmd
-        .output()
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .with_context(|| format!("failed to run {prog} (is it installed?)"))?;
-    if !out.status.success() {
-        bail!(
-            "{prog} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = String::new();
+        let _ = stderr.read_to_string(&mut buf);
+        buf
+    });
+    let deadline = std::time::Instant::now() + CAPTURE_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!(
+                "{prog} did not finish within {}s (the compositor did not deliver a frame)",
+                CAPTURE_TIMEOUT.as_secs()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let stdout = out_reader.join().unwrap_or_default();
+    let stderr = err_reader.join().unwrap_or_default();
+    if !status.success() {
+        bail!("{prog} failed: {}", stderr.trim());
     }
-    Ok(out.stdout)
+    Ok(stdout)
 }
 
 fn grim(target: Target, cursor: bool) -> Result<RgbaImage> {
