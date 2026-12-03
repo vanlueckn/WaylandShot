@@ -50,7 +50,6 @@ ones you already have keep working.
 | Arch Linux (AUR) | `yay -S waylandshot` (builds from source) or `yay -S waylandshot-bin` |
 | Omarchy | `sudo pacman -S waylandshot`, once the package is in the Omarchy repository |
 | Flatpak | `flatpak install flathub io.github.vanlueckn.WaylandShot`, once it is on Flathub. Every [GitHub release](https://github.com/vanlueckn/WaylandShot/releases) also has a `.flatpak` bundle. |
-| Fedora (COPR) | `sudo dnf copr enable vanlueckn/waylandshot && sudo dnf install waylandshot`, once the COPR project is set up |
 | openSUSE (OBS) | `opi waylandshot`, or add the repository from [build.opensuse.org](https://build.opensuse.org/package/show/home:vanlueckn/waylandshot), once the OBS project is set up |
 | Nix | `nix run https://github.com/vanlueckn/WaylandShot/archive/main.tar.gz` (a flake; the `github:` shorthand does not work because the repository uses SHA-256 object names). `nix-env -iA nixpkgs.waylandshot` or `pkgs.waylandshot`, once it is in nixpkgs. |
 | crates.io | `cargo install waylandshot` (needs the [build dependencies](#building-from-source)). This installs the binary only; for the desktop file and icon, which the GlobalShortcuts portal needs, use a release tarball or [build from source](#building-from-source). |
@@ -275,7 +274,7 @@ the CHANGELOG. Merging that PR tags `vX.Y.Z` and runs `.github/workflows/release
    after publishing),
 4. updates the AUR packages `waylandshot` and `waylandshot-bin`,
 5. opens a pull request on the Flathub repository,
-6. builds the RPM on Fedora COPR and the openSUSE Build Service (`packaging/rpm/README.md`).
+6. updates the RPM package on the openSUSE Build Service (`packaging/rpm/README.md`).
 
 The release also carries `waylandshot-X.Y.Z-vendor.tar.xz`, every crate in `Cargo.lock`, for
 builds without network access. Nixpkgs updates itself (`packaging/nix/README.md`). Omarchy watches the GitHub releases itself (see `packaging/omarchy/README.md`).
