@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/vanlueckn/WaylandShot/compare/v0.1.3...v0.1.4) - 2026-12-03
+
+### Bug fixes
+
+- *(mega)* avoid zero-filled key buffers flagged by CodeQL ([#13](https://github.com/vanlueckn/WaylandShot/pull/13))
+
+### Build and CI
+
+- *(packaging)* add Nix flake and RPM spec for Fedora COPR and openSUSE OBS ([#19](https://github.com/vanlueckn/WaylandShot/pull/19))
+- *(packaging)* drop Fedora COPR and give the Nix tests CA certificates ([#20](https://github.com/vanlueckn/WaylandShot/pull/20))
+
+### Documentation
+
+- *(metainfo)* add screenshots for app stores and Flathub ([#18](https://github.com/vanlueckn/WaylandShot/pull/18))
+
 ## [0.1.3](https://github.com/vanlueckn/WaylandShot/compare/v0.1.2...v0.1.3) - 2026-12-03
 
 ### Other
