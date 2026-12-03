@@ -33,9 +33,11 @@ jobs:
           - name: Fedora
             image: registry.fedoraproject.org/fedora:latest
             install: dnf install -y
+            install_local: dnf install -y
           - name: openSUSE Tumbleweed
             image: registry.opensuse.org/opensuse/tumbleweed:latest
             install: zypper --non-interactive install --no-recommends
+            install_local: zypper --non-interactive install --no-recommends --allow-unsigned-rpm
     container: ${{ matrix.image }}
     steps:
       - name: Install rpm-build and git
@@ -70,7 +72,7 @@ jobs:
 
       - name: Install and run
         run: |
-          ${{ matrix.install }} ~/rpmbuild/RPMS/*/waylandshot-*.rpm
+          ${{ matrix.install_local }} ~/rpmbuild/RPMS/*/waylandshot-*.rpm
           waylandshot --version
 
   nix:
