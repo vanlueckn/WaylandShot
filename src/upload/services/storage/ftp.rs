@@ -18,6 +18,8 @@ use suppaftp::{ImplFtpStream, Mode, RustlsConnector, RustlsFtpStream, TlsStream}
 pub struct Ftp;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// Idle timeout for reads/writes on FTP control and data connections.
+const IO_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn resolve(host: &str, port: u16) -> Result<SocketAddr> {
     (host, port)
@@ -65,6 +67,7 @@ fn ftp_transfer<T: TlsStream>(
     req: &FileRequest,
     ctx: &UploadContext,
 ) -> Result<()> {
+    set_timeouts(&ftp.get_ref()).context("FTP: configuring control connection")?;
     if !cfg.bool("passive") {
         ftp = ftp.active_mode(TIMEOUT);
     } else {
@@ -100,10 +103,18 @@ fn ftp_transfer<T: TlsStream>(
         }
     }
     let mut reader = ProgressReader::new(req.data.to_vec(), ctx);
-    ftp.put_file(name, &mut reader)
-        .context("FTP upload failed")?;
+    let mut stream = ftp.put_with_stream(name).context("FTP upload failed")?;
+    set_timeouts(stream.get_ref().get_ref()).context("FTP: configuring data connection")?;
+    std::io::copy(&mut reader, &mut stream).context("FTP upload failed")?;
+    stream.finish().context("FTP upload failed")?;
     let _ = ftp.quit();
     Ok(())
+}
+
+/// Read/write timeouts so a stalled server cannot block the worker forever.
+fn set_timeouts(s: &TcpStream) -> std::io::Result<()> {
+    s.set_read_timeout(Some(IO_TIMEOUT))?;
+    s.set_write_timeout(Some(IO_TIMEOUT))
 }
 
 fn host_key_fingerprint(sess: &ssh2::Session) -> Option<String> {

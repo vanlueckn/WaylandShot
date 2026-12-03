@@ -6,24 +6,49 @@ use gtk::{cairo, gdk, glib};
 use image::RgbaImage;
 use std::io::Cursor;
 
-/// RGBA (straight alpha) → cairo ARGB32 (premultiplied, native-endian BGRA).
+/// Byte offsets of (R, G, B, A) inside one native-endian cairo ARGB32 pixel.
+#[cfg(target_endian = "little")]
+const IDX: [usize; 4] = [2, 1, 0, 3];
+#[cfg(target_endian = "big")]
+const IDX: [usize; 4] = [1, 2, 3, 0];
+
+/// Largest side length cairo image surfaces support.
+pub const MAX_SURFACE_SIDE: u32 = 32767;
+
+/// RGBA (straight alpha) → cairo ARGB32 (premultiplied, native-endian).
+///
+/// Panics when cairo cannot create the surface (sides above [`MAX_SURFACE_SIDE`] or out of
+/// memory); prefer [`try_to_surface`] for images of unknown size.
 pub fn to_surface(img: &RgbaImage) -> cairo::ImageSurface {
+    try_to_surface(img).expect("surface")
+}
+
+/// RGBA (straight alpha) → cairo ARGB32, or `None` when cairo cannot create a surface of
+/// this size.
+pub fn try_to_surface(img: &RgbaImage) -> Option<cairo::ImageSurface> {
     let (w, h) = img.dimensions();
+    if w > MAX_SURFACE_SIDE || h > MAX_SURFACE_SIDE {
+        return None;
+    }
     let mut surface =
-        cairo::ImageSurface::create(cairo::Format::ARgb32, w as i32, h as i32).expect("surface");
+        cairo::ImageSurface::create(cairo::Format::ARgb32, w as i32, h as i32).ok()?;
     let stride = surface.stride() as usize;
     {
-        let mut data = surface.data().expect("surface data");
+        let mut data = surface.data().ok()?;
         for (y, row) in img.rows().enumerate() {
             let line = &mut data[y * stride..y * stride + w as usize * 4];
             for (x, p) in row.enumerate() {
                 let [r, g, b, a] = p.0;
                 let pm = |c: u8| ((c as u16 * a as u16 + 127) / 255) as u8;
-                line[x * 4..x * 4 + 4].copy_from_slice(&[pm(b), pm(g), pm(r), a]);
+                let px = &mut line[x * 4..x * 4 + 4];
+                px[IDX[0]] = pm(r);
+                px[IDX[1]] = pm(g);
+                px[IDX[2]] = pm(b);
+                px[IDX[3]] = a;
             }
         }
     }
-    surface
+    Some(surface)
 }
 
 /// cairo ARGB32 → RGBA.
@@ -37,7 +62,8 @@ pub fn from_surface(surface: &mut cairo::ImageSurface) -> RgbaImage {
     for y in 0..h as usize {
         for x in 0..w as usize {
             let o = y * stride + x * 4;
-            let (b, g, r, a) = (data[o], data[o + 1], data[o + 2], data[o + 3]);
+            let px = &data[o..o + 4];
+            let (r, g, b, a) = (px[IDX[0]], px[IDX[1]], px[IDX[2]], px[IDX[3]]);
             let un = |c: u8| {
                 if a == 0 {
                     0
@@ -142,6 +168,23 @@ mod tests {
         assert_eq!(back.get_pixel(0, 0), img.get_pixel(0, 0));
         assert_eq!(back.get_pixel(1, 0), img.get_pixel(1, 0));
         assert_eq!(back.get_pixel(2, 1).0[3], 0);
+    }
+
+    #[test]
+    fn try_surface_rejects_oversized() {
+        assert!(try_to_surface(&RgbaImage::new(MAX_SURFACE_SIDE + 1, 1)).is_none());
+        assert!(try_to_surface(&RgbaImage::new(4, 4)).is_some());
+    }
+
+    #[test]
+    fn surface_matches_native_argb() {
+        let mut img = RgbaImage::new(1, 1);
+        img.put_pixel(0, 0, image::Rgba([0x11, 0x22, 0x33, 0xff]));
+        let mut s = try_to_surface(&img).unwrap();
+        s.flush();
+        let data = s.data().unwrap();
+        let v = u32::from_ne_bytes(data[0..4].try_into().unwrap());
+        assert_eq!(v, 0xff11_2233);
     }
 
     #[test]

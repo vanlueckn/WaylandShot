@@ -56,6 +56,13 @@ pub fn rebuild(ed: &Rc<Editor>) {
     }
 }
 
+/// What the sidebar edits: the selected shape, or the tool's style for new shapes. The colour
+/// and font dialogs answer asynchronously; their result is dropped if this changed meanwhile.
+fn style_target(ed: &Editor) -> (Option<u64>, Option<ShapeKind>) {
+    let selected = ed.st.borrow().selected;
+    (selected, ed.options_kind().map(|(k, _)| k))
+}
+
 fn option_row(ed: &Rc<Editor>, opt: Opt, s: &Style) -> Option<gtk::Widget> {
     Some(match opt {
         Opt::BorderColor => color_row(ed, "Border color", s.border_color, |s, c| {
@@ -165,10 +172,13 @@ fn option_row(ed: &Rc<Editor>, opt: Opt, s: &Style) -> Option<gtk::Widget> {
                 .focus_on_click(false)
                 .build();
             let w = Rc::downgrade(ed);
-            let r = row.clone();
+            // Weak: the row owns the button, which owns this closure.
+            let r = row.downgrade();
             btn.connect_clicked(move |_| {
                 with(&w, |ed| ed.reset_steps());
-                r.set_subtitle("1");
+                if let Some(r) = r.upgrade() {
+                    r.set_subtitle("1");
+                }
             });
             row.add_suffix(&btn);
             row.upcast()
@@ -181,11 +191,16 @@ fn option_row(ed: &Rc<Editor>, opt: Opt, s: &Style) -> Option<gtk::Widget> {
             btn.set_valign(gtk::Align::Center);
             btn.set_font_desc(&pango::FontDescription::from_string(&s.font));
             let w = Rc::downgrade(ed);
+            let target = style_target(ed);
             btn.connect_font_desc_notify(move |b| {
                 let Some(mut d) = b.font_desc() else { return };
                 d.unset_fields(pango::FontMask::SIZE);
                 let name = d.to_string();
-                with(&w, |ed| ed.set_style(|s| s.font = name.clone()));
+                with(&w, |ed| {
+                    if style_target(ed) == target {
+                        ed.set_style(|s| s.font = name.clone());
+                    }
+                });
             });
             row.add_suffix(&btn);
             row.upcast()
@@ -209,9 +224,14 @@ fn color_row(
     btn.set_rgba(&color.to_gdk());
     btn.set_valign(gtk::Align::Center);
     let w = Rc::downgrade(ed);
+    let target = style_target(ed);
     btn.connect_rgba_notify(move |b| {
         let c = Color::from_gdk(&b.rgba());
-        with(&w, |ed| ed.set_style(|s| set(s, c)));
+        with(&w, |ed| {
+            if style_target(ed) == target {
+                ed.set_style(|s| set(s, c));
+            }
+        });
     });
     row.add_suffix(&btn);
     row.set_activatable_widget(Some(&btn));

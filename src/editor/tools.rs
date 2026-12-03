@@ -206,8 +206,9 @@ impl EditorConfig {
             let _ = std::fs::create_dir_all(dir);
         }
         match serde_json::to_string_pretty(self) {
+            // Temp file + rename, so a crash mid-write never leaves a truncated editor.json.
             Ok(s) => {
-                if let Err(e) = std::fs::write(&path, s) {
+                if let Err(e) = super::io::write_atomic(&path, s.as_bytes()) {
                     log::warn!("editor: could not save {}: {e}", path.display());
                 }
             }

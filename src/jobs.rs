@@ -27,8 +27,9 @@ fn report(title: &str, e: anyhow::Error) {
 
 /// Capture the full screen and window list on a worker thread.
 async fn freeze(cursor: bool) -> anyhow::Result<(Screenshot, Vec<WindowInfo>)> {
+    let mons = capture::gdk_outputs();
     blocking(move || {
-        let shot = capture::capture_full(cursor)?;
+        let shot = capture::capture_full(cursor, &mons)?;
         let windows = Compositor::detect().windows();
         Ok((shot, windows))
     })
@@ -63,7 +64,8 @@ pub async fn region_capture(
         let Selection::Region { rect, window } = select(None, windows, opts).await else {
             return None;
         };
-        return match blocking(move || capture::capture_rect(rect, cursor)).await {
+        let mons = capture::gdk_outputs();
+        return match blocking(move || capture::capture_rect(rect, cursor, &mons)).await {
             Ok(s) => Some((s.image, rect, window)),
             Err(e) => {
                 report("Capture failed", e);
@@ -143,6 +145,15 @@ fn recording_path(settings: &TaskSettings, gif: bool) -> PathBuf {
     )
 }
 
+/// Clears [`RECORDING_STARTING`] however `start_recording` returns.
+struct StartingGuard;
+
+impl Drop for StartingGuard {
+    fn drop(&mut self) {
+        RECORDING_STARTING.set(false);
+    }
+}
+
 async fn start_recording(settings: TaskSettings, gif: bool, target: Mode) {
     let a = app();
     if a.is_recording() {
@@ -150,6 +161,11 @@ async fn start_recording(settings: TaskSettings, gif: bool, target: Mode) {
         a.stop_recording(false);
         return;
     }
+    if RECORDING_STARTING.replace(true) {
+        // Region selection or start countdown already running: ignore the repeat.
+        return;
+    }
+    let _starting = StartingGuard;
     let (rect, output) = match target {
         Mode::Window => match Compositor::detect().active_window() {
             Some(w) => (w.rect, None),
@@ -194,7 +210,14 @@ async fn start_recording(settings: TaskSettings, gif: bool, target: Mode) {
     let path = recording_path(&settings, gif);
     match crate::recorder::Recording::start(&a.gtk, rect, output, gif, settings, path) {
         Ok(rec) => {
-            *a.recording.borrow_mut() = Some(rec);
+            let mut slot = a.recording.borrow_mut();
+            if slot.is_some() {
+                // Never orphan a running recorder; dropping `rec` stops the new one.
+                log::warn!("A recording is already running; discarding the new one");
+                return;
+            }
+            *slot = Some(rec);
+            drop(slot);
             if let Some(t) = a.tray.borrow().as_ref() {
                 t.set_recording(true);
             }
@@ -204,6 +227,8 @@ async fn start_recording(settings: TaskSettings, gif: bool, target: Mode) {
 }
 
 thread_local! {
+    /// A recording is being set up (region selection / start delay); repeats are ignored.
+    static RECORDING_STARTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Stop flag of the running scrolling capture; running the action again finishes it.
     static SCROLLING: std::cell::RefCell<Option<Rc<std::cell::Cell<bool>>>> =
         const { std::cell::RefCell::new(None) };
@@ -248,7 +273,8 @@ async fn scrolling_capture(settings: TaskSettings) {
         // without layer-shell, where the compositor places them).
         controls.set_visible(false);
         glib::timeout_future(Duration::from_millis(150)).await;
-        let shot = blocking(move || capture::capture_rect(rect, false)).await;
+        let mons = capture::gdk_outputs();
+        let shot = blocking(move || capture::capture_rect(rect, false, &mons)).await;
         log::debug!(
             "Scrolling capture: frame {} ok={}",
             frames.len(),
@@ -312,19 +338,27 @@ fn toggle_auto_capture(settings: TaskSettings, interval: f64, region: Option<Rec
         return;
     }
     let repeat = settings.capture.auto_capture_repeat;
+    let busy = Rc::new(std::cell::Cell::new(false));
     let run = move || {
+        if busy.replace(true) {
+            log::debug!("Auto capture: previous capture still running; skipping this one");
+            return;
+        }
         let s = settings.clone();
+        let busy = busy.clone();
         glib_spawn(async move {
             let cursor = s.capture.show_cursor;
+            let mons = capture::gdk_outputs();
             let res = blocking(move || match region {
-                Some(r) => capture::capture_rect(r, cursor),
-                None => capture::capture_full(cursor),
+                Some(r) => capture::capture_rect(r, cursor, &mons),
+                None => capture::capture_full(cursor, &mons),
             })
             .await;
             match res {
                 Ok(shot) => task::process_image(shot.image, s, None).await,
                 Err(e) => report("Auto capture failed", e),
             }
+            busy.set(false);
         });
     };
     run();
@@ -374,9 +408,11 @@ pub async fn run(job: Job, settings: TaskSettings, args: Vec<String>) {
         delay(&settings).await;
     }
     let cursor = settings.capture.show_cursor;
+    // GDK is main-thread only: snapshot the monitors before capturing on a worker thread.
+    let mons = capture::gdk_outputs();
     match job {
         // ---------------- Screen capture ----------------
-        Job::PrintScreen => match blocking(move || capture::capture_full(cursor)).await {
+        Job::PrintScreen => match blocking(move || capture::capture_full(cursor, &mons)).await {
             Ok(s) => task::process_image(s.image, settings, None).await,
             Err(e) => report("Capture failed", e),
         },
@@ -384,15 +420,17 @@ pub async fn run(job: Job, settings: TaskSettings, args: Vec<String>) {
             let Some(out) = capture::active_output() else {
                 return;
             };
-            match blocking(move || capture::capture_output(&out, cursor)).await {
+            match blocking(move || capture::capture_output(&out, cursor, &mons)).await {
                 Ok(s) => task::process_image(s.image, settings, None).await,
                 Err(e) => report("Capture failed", e),
             }
         }
-        Job::ActiveWindow => match blocking(move || capture::capture_active_window(cursor)).await {
-            Ok((s, w)) => task::process_image(s.image, settings, w).await,
-            Err(e) => report("Capture failed", e),
-        },
+        Job::ActiveWindow => {
+            match blocking(move || capture::capture_active_window(cursor, &mons)).await {
+                Ok((s, w)) => task::process_image(s.image, settings, w).await,
+                Err(e) => report("Capture failed", e),
+            }
+        }
         Job::CustomWindow => {
             if let Some((img, _, w)) =
                 region_capture(&settings, Mode::Window, "Click a window to capture it").await
@@ -426,9 +464,8 @@ pub async fn run(job: Job, settings: TaskSettings, args: Vec<String>) {
             let last = a.config.borrow().app.last_region;
             match last {
                 Some((x, y, w, h)) => {
-                    match blocking(move || capture::capture_rect(Rect::new(x, y, w, h), cursor))
-                        .await
-                    {
+                    let r = Rect::new(x, y, w, h);
+                    match blocking(move || capture::capture_rect(r, cursor, &mons)).await {
                         Ok(s) => task::process_image(s.image, settings, None).await,
                         Err(e) => report("Capture failed", e),
                     }
@@ -632,7 +669,9 @@ pub async fn run(job: Job, settings: TaskSettings, args: Vec<String>) {
             crate::tools::video::open_video_thumbnailer(&gtk_app, first_path(&args))
         }
         Job::Ruler => {
-            let shot = blocking(|| capture::capture_full(false)).await.ok();
+            let shot = blocking(move || capture::capture_full(false, &mons))
+                .await
+                .ok();
             let tex = shot.and_then(|s| {
                 let out = capture::active_output()?;
                 s.crop(&out.rect).map(|i| crate::imgutil::to_texture(&i))

@@ -12,8 +12,8 @@ use rand::Rng;
 use serde_json::Value;
 use sha2::Digest;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::net::{TcpListener, TcpStream};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub struct OAuthEndpoints<'a> {
     pub auth_url: &'a str,
@@ -42,8 +42,14 @@ fn random_string(len: usize) -> String {
 }
 
 pub fn open_browser(url: &str) {
-    if let Err(e) = std::process::Command::new("xdg-open").arg(url).spawn() {
-        log::error!("Failed to open browser: {e}");
+    match std::process::Command::new("xdg-open").arg(url).spawn() {
+        // Reap the child in the background so it does not linger as a zombie.
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => log::error!("Failed to open browser: {e}"),
     }
 }
 
@@ -113,59 +119,102 @@ fn authorize_with(cfg: &mut Value, ep: &OAuthEndpoints, open: impl Fn(&str)) -> 
 }
 
 fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
-    listener.set_nonblocking(false)?;
-    let deadline = SystemTime::now() + Duration::from_secs(300);
+    wait_for_code_until(listener, state, Instant::now() + Duration::from_secs(300))
+}
+
+/// Poll the loopback listener until the redirect with a matching `state` arrives or the
+/// deadline passes (so an abandoned login frees the port and the worker thread).
+fn wait_for_code_until(listener: &TcpListener, state: &str, deadline: Instant) -> Result<String> {
+    listener.set_nonblocking(true)?;
     loop {
-        if SystemTime::now() > deadline {
+        if Instant::now() > deadline {
             bail!("Timed out waiting for the browser authorization");
         }
-        let (mut stream, _) = listener.accept()?;
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-        let mut line = String::new();
-        BufReader::new(&stream).read_line(&mut line)?;
-        let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
-        let parsed = url::Url::parse(&format!("http://localhost{path}"))?;
-        let get = |k: &str| {
-            parsed
-                .query_pairs()
-                .find(|(n, _)| n == k)
-                .map(|(_, v)| v.into_owned())
-        };
-        let (status, body, result) = if let Some(err) = get("error") {
-            (
-                "400 Bad Request",
-                format!("Authorization failed: {err}"),
-                Some(Err(anyhow!("Authorization failed: {err}"))),
-            )
-        } else if let Some(code) = get("code") {
-            if get("state").as_deref() != Some(state) {
-                (
-                    "400 Bad Request",
-                    "State mismatch".to_string(),
-                    Some(Err(anyhow!("OAuth state mismatch"))),
-                )
-            } else {
-                (
-                    "200 OK",
-                    "WaylandShot is now authorized. You can close this tab.".to_string(),
-                    Some(Ok(code)),
-                )
+        let mut stream = match listener.accept() {
+            Ok((s, _)) => s,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
             }
-        } else {
-            ("404 Not Found", String::new(), None)
+            Err(e) => return Err(e).context("waiting for the browser redirect"),
         };
-        let html = format!(
-            "<html><body style=\"font-family:sans-serif;padding:3em\"><h2>{body}</h2></body></html>"
-        );
-        let _ = write!(
-            stream,
-            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
-            html.len()
-        );
-        if let Some(r) = result {
-            return r;
+        // A broken or unrelated request must not abort the login.
+        match handle_redirect(&mut stream, state) {
+            Ok(Some(result)) => return result,
+            Ok(None) => {}
+            Err(e) => log::debug!("Ignoring loopback request: {e:#}"),
         }
     }
+}
+
+/// Answer one request on the loopback port. `Some` ends the login (code or provider error);
+/// `None` keeps waiting (unrelated request such as /favicon.ico, or a forged/stale `state`).
+fn handle_redirect(stream: &mut TcpStream, state: &str) -> Result<Option<Result<String>>> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let mut line = String::new();
+    BufReader::new(&*stream).read_line(&mut line)?;
+    let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+    let parsed = url::Url::parse(&format!("http://localhost{path}"))?;
+    let get = |k: &str| {
+        parsed
+            .query_pairs()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.into_owned())
+    };
+    let is_redirect = get("error").is_some() || get("code").is_some();
+    let (status, body, result) = if is_redirect && get("state").as_deref() != Some(state) {
+        ("400 Bad Request", "State mismatch".to_string(), None)
+    } else if let Some(err) = get("error") {
+        let detail = match get("error_description") {
+            Some(d) if !d.is_empty() => format!("{err}: {d}"),
+            _ => err,
+        };
+        (
+            "400 Bad Request",
+            format!("Authorization failed: {detail}"),
+            Some(Err(anyhow!("Authorization failed: {detail}"))),
+        )
+    } else if let Some(code) = get("code") {
+        (
+            "200 OK",
+            "WaylandShot is now authorized. You can close this tab.".to_string(),
+            Some(Ok(code)),
+        )
+    } else {
+        ("404 Not Found", String::new(), None)
+    };
+    let html = format!(
+        "<html><body style=\"font-family:sans-serif;padding:3em\"><h2>{}</h2></body></html>",
+        html_escape(&body)
+    );
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+        html.len()
+    );
+    Ok(result)
+}
+
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 pub fn store_tokens(cfg: &mut Value, token: &Value) -> Result<()> {
@@ -358,5 +407,57 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("access_denied"), "{err}");
         assert_eq!(cfg.str("access_token"), "");
+    }
+
+    #[test]
+    fn html_is_escaped() {
+        assert_eq!(
+            html_escape("<script>alert('x')</script>&\""),
+            "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;&amp;&quot;"
+        );
+    }
+
+    #[test]
+    fn times_out_without_any_connection() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let start = Instant::now();
+        let err =
+            wait_for_code_until(&l, "s", Instant::now() + Duration::from_millis(300)).unwrap_err();
+        assert!(err.to_string().contains("Timed out"), "{err}");
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn ignores_broken_and_forged_requests() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let get = |path: &str| {
+                let mut s = std::net::TcpStream::connect(addr).unwrap();
+                write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+                let mut resp = String::new();
+                let _ = s.read_to_string(&mut resp);
+                resp
+            };
+            // Connection closed without a request line.
+            drop(std::net::TcpStream::connect(addr).unwrap());
+            // Invalid UTF-8 request line.
+            let mut s = std::net::TcpStream::connect(addr).unwrap();
+            s.write_all(b"\xff\xfe\r\n").unwrap();
+            drop(s);
+            // Forged error / code with the wrong state must not end the login.
+            let r = get("/?error=%3Cb%3Ex&state=wrong");
+            assert!(r.starts_with("HTTP/1.1 400"), "{r}");
+            assert!(r.contains("State mismatch"), "{r}");
+            assert!(get("/?code=EVIL&state=wrong").contains("State mismatch"));
+            assert!(get("/favicon.ico").starts_with("HTTP/1.1 404"));
+            let r = get("/?error=%3Cb%3Ebad&state=good");
+            assert!(r.contains("&lt;b&gt;bad"), "{r}");
+            assert!(!r.contains("<b>"), "{r}");
+        });
+        let err =
+            wait_for_code_until(&l, "good", Instant::now() + Duration::from_secs(20)).unwrap_err();
+        assert!(err.to_string().contains("<b>bad"), "{err}");
+        client.join().unwrap();
     }
 }

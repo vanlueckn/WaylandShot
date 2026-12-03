@@ -2,11 +2,12 @@
 
 #![allow(dead_code)]
 
-use super::effects::{blend_over, render_text};
+use super::effects::{TooLarge, blend_over, check_pixel_budget, render_text};
 use adw::prelude::*;
 use anyhow::{Context, bail};
 use gtk::{gio, glib};
 use image::{Rgba, RgbaImage};
+use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -108,6 +109,14 @@ fn s(v: impl ToString) -> String {
     v.to_string()
 }
 
+/// A path as an unambiguous ffmpeg / ffprobe URL: absolute and with the `file:` protocol, so
+/// names starting with `-` are not parsed as options and prefixes such as `concat:` or
+/// `http:` are not taken as protocols.
+pub fn media_url(p: &Path) -> String {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    format!("file:{}", abs.to_string_lossy())
+}
+
 /// `fps=..,scale=..` filter chain prefix (may be empty).
 fn base_filters(fps: u32, width: u32, even: bool, lanczos: bool) -> Vec<String> {
     let mut f = Vec::new();
@@ -133,7 +142,7 @@ pub fn convert_args(input: &Path, output: &Path, o: &ConvertOptions) -> Vec<Stri
         s("-nostdin"),
         s("-y"),
         s("-i"),
-        input.to_string_lossy().into_owned(),
+        media_url(input),
     ];
     let crf = if o.crf == 0 {
         o.format.default_crf()
@@ -251,7 +260,7 @@ pub fn convert_args(input: &Path, output: &Path, o: &ConvertOptions) -> Vec<Stri
         s("-progress"),
         s("pipe:1"),
         s("-nostats"),
-        output.to_string_lossy().into_owned(),
+        media_url(output),
     ]);
     a
 }
@@ -265,10 +274,10 @@ pub fn gif_palette_args(input: &Path, palette: &Path, fps: u32, width: u32) -> V
         s("-nostdin"),
         s("-y"),
         s("-i"),
-        input.to_string_lossy().into_owned(),
+        media_url(input),
         s("-vf"),
         f.join(","),
-        palette.to_string_lossy().into_owned(),
+        media_url(palette),
     ]
 }
 
@@ -294,14 +303,14 @@ pub fn gif_encode_args(
         s("-nostdin"),
         s("-y"),
         s("-i"),
-        input.to_string_lossy().into_owned(),
+        media_url(input),
         s("-i"),
-        palette.to_string_lossy().into_owned(),
+        media_url(palette),
         s("-lavfi"),
         chain,
         s("-loop"),
         s("0"),
-        output.to_string_lossy().into_owned(),
+        media_url(output),
     ]
 }
 
@@ -324,8 +333,9 @@ pub fn gif_from_video(input: &Path, output: &Path, fps: u32, width: u32) -> anyh
 pub fn crop_filter(region: (i32, i32, i32, i32), monitor: (i32, i32), video: (u32, u32)) -> String {
     let sx = video.0 as f64 / monitor.0.max(1) as f64;
     let sy = video.1 as f64 / monitor.1.max(1) as f64;
-    let x = ((region.0 as f64 * sx).round() as i64).clamp(0, video.0 as i64 - 2);
-    let y = ((region.1 as f64 * sy).round() as i64).clamp(0, video.1 as i64 - 2);
+    // `max(0)`: frames below 2 px must not make the clamp range invalid (it panics)
+    let x = ((region.0 as f64 * sx).round() as i64).clamp(0, (video.0 as i64 - 2).max(0));
+    let y = ((region.1 as f64 * sy).round() as i64).clamp(0, (video.1 as i64 - 2).max(0));
     let w = ((region.2 as f64 * sx).round() as i64)
         .min(video.0 as i64 - x)
         .max(2)
@@ -351,8 +361,9 @@ pub fn probe_size(path: &Path) -> anyhow::Result<(u32, u32)> {
             "stream=width,height",
             "-of",
             "csv=p=0",
+            "-i",
         ])
-        .arg(path)
+        .arg(media_url(path))
         .output()
         .context("cannot run ffprobe (is ffmpeg installed?)")?;
     let txt = String::from_utf8_lossy(&out.stdout);
@@ -373,6 +384,9 @@ pub fn crop_video_in_place(
     monitor: (i32, i32),
 ) -> anyhow::Result<()> {
     let size = probe_size(path)?;
+    if size.0 < 2 || size.1 < 2 {
+        bail!("video too small to crop ({} × {})", size.0, size.1);
+    }
     let filter = crop_filter(region, monitor, size);
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
     let tmp = path.with_extension(format!("crop.{ext}"));
@@ -381,12 +395,12 @@ pub fn crop_video_in_place(
         s("-v"),
         s("error"),
         s("-i"),
-        path.to_string_lossy().into_owned(),
+        media_url(path),
         s("-vf"),
         filter,
         s("-c:a"),
         s("copy"),
-        tmp.to_string_lossy().into_owned(),
+        media_url(&tmp),
     ]);
     if let Err(e) = r {
         let _ = std::fs::remove_file(&tmp);
@@ -452,8 +466,9 @@ pub fn probe_duration(path: &Path) -> anyhow::Result<f64> {
             "format=duration",
             "-of",
             "default=noprint_wrappers=1:nokey=1",
+            "-i",
         ])
-        .arg(path)
+        .arg(media_url(path))
         .output()
         .context("cannot run ffprobe (is ffmpeg installed?)")?;
     let txt = String::from_utf8_lossy(&out.stdout);
@@ -530,14 +545,14 @@ pub fn frame_args(input: &Path, t: f64, width: u32, output: &Path) -> Vec<String
         s("-ss"),
         format!("{t:.3}"),
         s("-i"),
-        input.to_string_lossy().into_owned(),
+        media_url(input),
         s("-frames:v"),
         s("1"),
     ];
     if width > 0 {
         a.extend([s("-vf"), format!("scale={width}:-2")]);
     }
-    a.push(output.to_string_lossy().into_owned());
+    a.push(media_url(output));
     a
 }
 
@@ -552,7 +567,25 @@ pub fn format_timestamp(secs: f64) -> String {
     }
 }
 
-/// Canvas size and top-left frame positions of a contact sheet.
+/// Contact sheet canvas size in u64 (cannot overflow).
+fn sheet_size(
+    n: usize,
+    columns: u32,
+    frame: (u32, u32),
+    spacing: u32,
+    header_h: u32,
+) -> (u64, u64) {
+    let cols = columns.max(1).min(n.max(1) as u32) as u64;
+    let rows = (n as u64).div_ceil(cols).max(1);
+    let spacing = spacing as u64;
+    (
+        cols * frame.0 as u64 + (cols + 1) * spacing,
+        header_h as u64 + rows * frame.1 as u64 + (rows + 1) * spacing,
+    )
+}
+
+/// Canvas size and top-left frame positions of a contact sheet (values saturate at
+/// `u32::MAX`; [`try_contact_sheet`] refuses such sizes).
 pub fn sheet_layout(
     n: usize,
     columns: u32,
@@ -560,33 +593,53 @@ pub fn sheet_layout(
     spacing: u32,
     header_h: u32,
 ) -> ((u32, u32), Vec<(u32, u32)>) {
-    let cols = columns.max(1).min(n.max(1) as u32);
-    let rows = (n as u32).div_ceil(cols).max(1);
-    let w = cols * frame.0 + (cols + 1) * spacing;
-    let h = header_h + rows * frame.1 + (rows + 1) * spacing;
-    let pos = (0..n as u32)
+    let sat = |v: u64| v.min(u32::MAX as u64) as u32;
+    let cols = columns.max(1).min(n.max(1) as u32) as u64;
+    let (w, h) = sheet_size(n, columns, frame, spacing, header_h);
+    let pos = (0..n as u64)
         .map(|i| {
             (
-                spacing + (i % cols) * (frame.0 + spacing),
-                header_h + spacing + (i / cols) * (frame.1 + spacing),
+                sat(spacing as u64 + (i % cols) * (frame.0 as u64 + spacing as u64)),
+                sat(header_h as u64
+                    + spacing as u64
+                    + (i / cols) * (frame.1 as u64 + spacing as u64)),
             )
         })
         .collect();
-    ((w, h), pos)
+    ((sat(w), sat(h)), pos)
 }
 
 /// Build a contact sheet from frames with timestamps; `header` is drawn on top if given.
+/// Returns a 1×1 image when the sheet would exceed the pixel budget (see
+/// [`try_contact_sheet`]).
 pub fn contact_sheet(
     frames: &[(RgbaImage, f64)],
     columns: u32,
     spacing: u32,
     header: Option<&str>,
 ) -> RgbaImage {
+    try_contact_sheet(frames, columns, spacing, header)
+        .unwrap_or_else(|_| RgbaImage::from_pixel(1, 1, Rgba([24, 24, 27, 255])))
+}
+
+/// Like [`contact_sheet`], failing when the sheet would exceed
+/// [`super::effects::MAX_PIXELS`].
+pub fn try_contact_sheet(
+    frames: &[(RgbaImage, f64)],
+    columns: u32,
+    spacing: u32,
+    header: Option<&str>,
+) -> Result<RgbaImage, TooLarge> {
     let fw = frames.iter().map(|f| f.0.width()).max().unwrap_or(1);
     let fh = frames.iter().map(|f| f.0.height()).max().unwrap_or(1);
     let head =
         header.and_then(|t| render_text(t, "Sans", 15.0, [235, 235, 235, 255], [0, 0, 0, 0], 4, 0));
-    let header_h = head.as_ref().map(|h| h.height() + spacing).unwrap_or(0);
+    let header_h = head
+        .as_ref()
+        .map(|h| h.height().saturating_add(spacing))
+        .unwrap_or(0);
+    let (sw, sh) = sheet_size(frames.len(), columns, (fw, fh), spacing, header_h);
+    check_pixel_budget("Contact sheet", sw, sh)?;
     let ((w, h), pos) = sheet_layout(frames.len(), columns, (fw, fh), spacing, header_h);
     let mut out = RgbaImage::from_pixel(w, h, Rgba([24, 24, 27, 255]));
     if let Some(hd) = head {
@@ -608,7 +661,7 @@ pub fn contact_sheet(
             blend_over(&mut out, &label, lx, ly, 1.0);
         }
     }
-    out
+    Ok(out)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -623,7 +676,21 @@ pub struct VideoThumbOptions {
     pub output_dir: PathBuf,
 }
 
+/// Every file [`make_video_thumbnails`] writes (frames first, then the sheet if combining),
+/// including frames that are deleted again afterwards.
+pub fn video_thumbnail_outputs(input: &Path, o: &VideoThumbOptions) -> Vec<PathBuf> {
+    let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+    let mut v: Vec<PathBuf> = (1..=o.count.max(1))
+        .map(|i| o.output_dir.join(format!("{stem}_{i:02}.png")))
+        .collect();
+    if o.combine {
+        v.push(o.output_dir.join(format!("{stem}_sheet.png")));
+    }
+    v
+}
+
 /// Extract `count` frames (and optionally a contact sheet). Returns written files.
+/// Existing files with the same names are overwritten; see [`video_thumbnail_outputs`].
 pub fn make_video_thumbnails(
     input: &Path,
     o: &VideoThumbOptions,
@@ -631,19 +698,15 @@ pub fn make_video_thumbnails(
     mut on_progress: impl FnMut(f64),
 ) -> anyhow::Result<Vec<PathBuf>> {
     let duration = probe_duration(input)?;
-    let stem = input
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
     std::fs::create_dir_all(&o.output_dir)?;
     let times = thumbnail_times(duration, o.count.max(1));
+    let outputs = video_thumbnail_outputs(input, o);
     let mut files = Vec::new();
     for (i, t) in times.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             bail!("cancelled");
         }
-        let p = o.output_dir.join(format!("{stem}_{:02}.png", i + 1));
+        let p = outputs[i].clone();
         run_simple(&frame_args(input, *t, o.width, &p))?;
         files.push(p);
         on_progress((i + 1) as f64 / (times.len() + o.combine as usize) as f64);
@@ -660,8 +723,8 @@ pub fn make_video_thumbnails(
             format_timestamp(duration),
             frames.len()
         );
-        let sheet = contact_sheet(&frames, o.columns, 8, Some(&header));
-        let sp = o.output_dir.join(format!("{stem}_sheet.png"));
+        let sheet = try_contact_sheet(&frames, o.columns, 8, Some(&header))?;
+        let sp = outputs[times.len()].clone();
         sheet.save(&sp)?;
         if !o.keep_frames {
             for f in files.drain(..) {
@@ -683,16 +746,31 @@ enum Msg {
 
 /// Shared window scaffolding: input row, options group, progress, start/cancel.
 struct Shell {
-    window: adw::ApplicationWindow,
+    /// Weak: the window keeps the shell alive, not the other way round.
+    window: glib::WeakRef<adw::ApplicationWindow>,
     input: adw::EntryRow,
     group: adw::PreferencesGroup,
     progress: gtk::ProgressBar,
     status: gtk::Label,
     start: gtk::Button,
     cancel: gtk::Button,
+    /// Cancel flag of the running job, if any.
+    job: RefCell<Option<Arc<AtomicBool>>>,
 }
 
-fn shell(app: &impl IsA<gtk::Application>, title: &str, start_label: &str) -> Shell {
+impl Shell {
+    fn cancel_job(&self) {
+        if let Some(c) = self.job.borrow().as_ref() {
+            c.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+fn shell(
+    app: &impl IsA<gtk::Application>,
+    title: &str,
+    start_label: &str,
+) -> (Shell, adw::ApplicationWindow) {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title(title)
@@ -760,15 +838,29 @@ fn shell(app: &impl IsA<gtk::Application>, title: &str, start_label: &str) -> Sh
         status.set_text("ffmpeg was not found in PATH. Install ffmpeg to use this tool.");
         start.set_sensitive(false);
     }
-    Shell {
-        window,
+    let sh = Shell {
+        window: window.downgrade(),
         input,
         group,
         progress,
         status,
         start,
         cancel,
-    }
+        job: RefCell::new(None),
+    };
+    (sh, window)
+}
+
+/// Keep `sh` alive with its window and cancel a running job when the window closes.
+fn attach_shell(win: &adw::ApplicationWindow, sh: Rc<Shell>) {
+    let w = Rc::downgrade(&sh);
+    win.connect_close_request(move |_| {
+        if let Some(sh) = w.upgrade() {
+            sh.cancel_job();
+        }
+        glib::Propagation::Proceed
+    });
+    win.connect_destroy(move |_| sh.cancel_job());
 }
 
 fn which(bin: &str) -> Option<PathBuf> {
@@ -789,13 +881,47 @@ fn spin_row(title: &str, subtitle: &str, min: f64, max: f64, v: f64) -> adw::Spi
     r
 }
 
+/// Run `go` right away when none of `paths` exists, otherwise only after the user agreed to
+/// overwrite them.
+fn confirm_overwrite(sh: &Shell, paths: &[PathBuf], go: impl FnOnce() + 'static) {
+    let existing: Vec<&PathBuf> = paths.iter().filter(|p| p.exists()).collect();
+    let Some(first) = existing.first() else {
+        go();
+        return;
+    };
+    let body = if existing.len() == 1 {
+        format!("{} already exists.", first.display())
+    } else {
+        format!(
+            "{} files already exist, for example {}.",
+            existing.len(),
+            first.display()
+        )
+    };
+    let dlg = adw::AlertDialog::new(Some("Overwrite existing files?"), Some(&body));
+    dlg.add_responses(&[("cancel", "Cancel"), ("overwrite", "Overwrite")]);
+    dlg.set_response_appearance("overwrite", adw::ResponseAppearance::Destructive);
+    dlg.set_default_response(Some("cancel"));
+    dlg.set_close_response("cancel");
+    let go = RefCell::new(Some(go));
+    dlg.connect_response(None, move |_, r| {
+        if r == "overwrite"
+            && let Some(go) = go.borrow_mut().take()
+        {
+            go();
+        }
+    });
+    dlg.present(sh.window.upgrade().as_ref());
+}
+
 /// Run `job` on a worker thread and drive the shell's progress / buttons.
 fn run_job(
-    sh: &Shell,
+    sh: &Rc<Shell>,
     job: impl FnOnce(&AtomicBool, &dyn Fn(f64)) -> anyhow::Result<Vec<PathBuf>> + Send + 'static,
     done_msg: impl Fn(&[PathBuf]) -> String + 'static,
 ) {
     let cancel = Arc::new(AtomicBool::new(false));
+    *sh.job.borrow_mut() = Some(cancel.clone());
     let (tx, rx) = async_channel::unbounded::<Msg>();
     sh.start.set_sensitive(false);
     sh.cancel.set_sensitive(true);
@@ -819,6 +945,7 @@ fn run_job(
         sh.progress.clone(),
         sh.status.clone(),
     );
+    let w = Rc::downgrade(sh);
     glib::spawn_future_local(async move {
         while let Ok(m) = rx.recv().await {
             match m {
@@ -837,15 +964,28 @@ fn run_job(
                 }
             }
         }
+        if let Some(sh) = w.upgrade() {
+            sh.job.borrow_mut().take();
+        }
         cancel_btn.disconnect(handler);
         cancel_btn.set_sensitive(false);
         start.set_sensitive(true);
     });
 }
 
+/// Default output path for converting `input` to `f`.
+fn default_output(input: &Path, f: VideoFormat) -> PathBuf {
+    let mut out = input.with_extension(f.extension());
+    if out == input {
+        let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+        out = input.with_file_name(format!("{stem}-converted.{}", f.extension()));
+    }
+    out
+}
+
 /// Open the video converter window.
 pub fn open_video_converter(app: &impl IsA<gtk::Application>, file: Option<PathBuf>) {
-    let sh = shell(app, "Video converter", "Convert");
+    let (sh, win) = shell(app, "Video converter", "Convert");
     let labels: Vec<&str> = VideoFormat::ALL.iter().map(|f| f.label()).collect();
     let format = adw::ComboRow::builder()
         .title("Output format")
@@ -884,6 +1024,20 @@ pub fn open_video_converter(app: &impl IsA<gtk::Application>, file: Option<PathB
         sh.group.add(r);
     }
 
+    // The output path follows input / format until the user types their own.
+    let output_edited = Rc::new(Cell::new(false));
+    let filling = Rc::new(Cell::new(false));
+    output.connect_changed(glib::clone!(
+        #[strong]
+        output_edited,
+        #[strong]
+        filling,
+        move |e| {
+            if !filling.get() {
+                output_edited.set(!e.text().trim().is_empty());
+            }
+        }
+    ));
     let update_output = Rc::new(glib::clone!(
         #[weak]
         format,
@@ -910,15 +1064,12 @@ pub fn open_video_converter(app: &impl IsA<gtk::Application>, file: Option<PathB
             audio.set_visible(video && f != VideoFormat::Gif);
             bitrate.set_visible(f.is_audio() || (audio.is_active() && f != VideoFormat::Gif));
             let inp = PathBuf::from(input.text().trim());
-            if inp.as_os_str().is_empty() {
+            if inp.as_os_str().is_empty() || output_edited.get() {
                 return;
             }
-            let mut out = inp.with_extension(f.extension());
-            if out == inp {
-                let stem = inp.file_stem().unwrap_or_default().to_string_lossy();
-                out = inp.with_file_name(format!("{stem}-converted.{}", f.extension()));
-            }
-            output.set_text(&out.to_string_lossy());
+            filling.set(true);
+            output.set_text(&default_output(&inp, f).to_string_lossy());
+            filling.set(false);
         }
     ));
     let u = update_output.clone();
@@ -944,6 +1095,11 @@ pub fn open_video_converter(app: &impl IsA<gtk::Application>, file: Option<PathB
                     .set_text("Choose an existing input file and an output path.");
                 return;
             }
+            if super::thumbnailer::is_same_file(&input, &out) {
+                sh.status
+                    .set_text("The output file must be different from the input file.");
+                return;
+            }
             let opts = ConvertOptions {
                 format: VideoFormat::ALL[(format.selected() as usize).min(6)],
                 crf: crf.value() as u32,
@@ -952,40 +1108,41 @@ pub fn open_video_converter(app: &impl IsA<gtk::Application>, file: Option<PathB
                 audio: audio.is_active(),
                 audio_bitrate: bitrate.value() as u32,
             };
-            run_job(
-                &sh,
-                move |cancel, progress| {
-                    let duration = probe_duration(&input).unwrap_or(0.0);
-                    run_with_progress(
-                        &convert_args(&input, &out, &opts),
-                        duration,
-                        cancel,
-                        progress,
-                    )?;
-                    Ok(vec![out])
-                },
-                |f| {
-                    format!(
-                        "Saved {}",
-                        f.first()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_default()
-                    )
-                },
-            );
+            let w = Rc::downgrade(&sh);
+            let targets = [out.clone()];
+            confirm_overwrite(&sh, &targets, move || {
+                let Some(sh) = w.upgrade() else { return };
+                run_job(
+                    &sh,
+                    move |cancel, progress| {
+                        let duration = probe_duration(&input).unwrap_or(0.0);
+                        run_with_progress(
+                            &convert_args(&input, &out, &opts),
+                            duration,
+                            cancel,
+                            progress,
+                        )?;
+                        Ok(vec![out])
+                    },
+                    |f| {
+                        format!(
+                            "Saved {}",
+                            f.first()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_default()
+                        )
+                    },
+                );
+            });
         }
     ));
-    let win = sh.window.clone();
-    // keep `sh` alive with the window
-    win.connect_destroy(move |_| {
-        let _ = &sh;
-    });
+    attach_shell(&win, sh);
     win.present();
 }
 
 /// Open the video thumbnailer window.
 pub fn open_video_thumbnailer(app: &impl IsA<gtk::Application>, file: Option<PathBuf>) {
-    let sh = shell(app, "Video thumbnailer", "Create");
+    let (sh, win) = shell(app, "Video thumbnailer", "Create");
     let count = spin_row("Screenshots", "Taken at even intervals", 1.0, 200.0, 9.0);
     let width = spin_row("Frame width", "0 = original size", 0.0, 7680.0, 480.0);
     let combine = adw::SwitchRow::builder()
@@ -1034,15 +1191,15 @@ pub fn open_video_thumbnailer(app: &impl IsA<gtk::Application>, file: Option<Pat
         }
     ));
     browse.connect_clicked(glib::clone!(
-        #[weak(rename_to = window)]
-        sh.window,
+        #[weak]
+        win,
         #[weak]
         outdir,
         move |_| {
             gtk::FileDialog::builder()
                 .title("Output folder")
                 .build()
-                .select_folder(Some(&window), gio::Cancellable::NONE, move |r| {
+                .select_folder(Some(&win), gio::Cancellable::NONE, move |r| {
                     if let Some(p) = r.ok().and_then(|f| f.path()) {
                         outdir.set_text(&p.to_string_lossy());
                     }
@@ -1070,26 +1227,28 @@ pub fn open_video_thumbnailer(app: &impl IsA<gtk::Application>, file: Option<Pat
                 keep_frames: keep.is_active(),
                 output_dir: PathBuf::from(outdir.text().trim()),
             };
-            run_job(
-                &sh,
-                move |cancel, progress| make_video_thumbnails(&input, &opts, cancel, progress),
-                |f| {
-                    format!(
-                        "Created {} file(s) in {}",
-                        f.len(),
-                        f.first()
-                            .and_then(|p| p.parent())
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_default()
-                    )
-                },
-            );
+            let outputs = video_thumbnail_outputs(&input, &opts);
+            let w = Rc::downgrade(&sh);
+            confirm_overwrite(&sh, &outputs, move || {
+                let Some(sh) = w.upgrade() else { return };
+                run_job(
+                    &sh,
+                    move |cancel, progress| make_video_thumbnails(&input, &opts, cancel, progress),
+                    |f| {
+                        format!(
+                            "Created {} file(s) in {}",
+                            f.len(),
+                            f.first()
+                                .and_then(|p| p.parent())
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_default()
+                        )
+                    },
+                );
+            });
         }
     ));
-    let win = sh.window.clone();
-    win.connect_destroy(move |_| {
-        let _ = &sh;
-    });
+    attach_shell(&win, sh);
     win.present();
 }
 
@@ -1126,13 +1285,72 @@ mod tests {
             width: 1280,
             ..Default::default()
         };
-        let a = convert_args(Path::new("in.mkv"), Path::new("out.mp4"), &o);
+        let a = convert_args(Path::new("/v/in.mkv"), Path::new("/v/out.mp4"), &o);
         let j = joined(&a);
-        assert!(j.starts_with("-hide_banner -nostdin -y -i in.mkv"));
+        assert!(j.starts_with("-hide_banner -nostdin -y -i file:/v/in.mkv"));
         assert!(j.contains("-vf fps=30,scale=1280:-2"));
         assert!(j.contains("-c:v libx264") && j.contains("-crf 23"));
         assert!(j.contains("-c:a aac -b:a 160k"));
-        assert!(j.ends_with("-progress pipe:1 -nostats out.mp4"));
+        assert!(j.ends_with("-progress pipe:1 -nostats file:/v/out.mp4"));
+    }
+
+    #[test]
+    fn media_urls_are_absolute_files() {
+        assert_eq!(media_url(Path::new("/a/b.mp4")), "file:/a/b.mp4");
+        let cwd = std::env::current_dir().unwrap();
+        // option-like and protocol-like relative names stay plain files
+        assert_eq!(
+            media_url(Path::new("-y.mp4")),
+            format!("file:{}", cwd.join("-y.mp4").display())
+        );
+        assert_eq!(
+            media_url(Path::new("concat:a.mp4|b.mp4")),
+            format!("file:{}", cwd.join("concat:a.mp4|b.mp4").display())
+        );
+    }
+
+    #[test]
+    fn crop_filter_tiny_video_does_not_panic() {
+        assert_eq!(
+            crop_filter((0, 0, 10, 10), (10, 10), (1, 1)),
+            "crop=2:2:0:0"
+        );
+        assert_eq!(
+            crop_filter((5, 5, 10, 10), (10, 10), (0, 0)),
+            "crop=2:2:0:0"
+        );
+    }
+
+    #[test]
+    fn thumbnail_output_names() {
+        let o = VideoThumbOptions {
+            count: 2,
+            width: 0,
+            combine: true,
+            columns: 2,
+            keep_frames: false,
+            output_dir: PathBuf::from("/out"),
+        };
+        assert_eq!(
+            video_thumbnail_outputs(Path::new("/v/clip.mp4"), &o),
+            vec![
+                PathBuf::from("/out/clip_01.png"),
+                PathBuf::from("/out/clip_02.png"),
+                PathBuf::from("/out/clip_sheet.png"),
+            ]
+        );
+    }
+
+    #[test]
+    fn contact_sheet_budget() {
+        // 200 frames of 7680 px in 20 columns would be gigapixels
+        assert!(sheet_size(200, 20, (7680, 4320), 8, 0).0 > u32::MAX as u64 / 100_000);
+        let ((w, _), _) = sheet_layout(200, 20, (u32::MAX / 2, 10), 8, 0);
+        assert_eq!(w, u32::MAX);
+        let (w, h) = sheet_size(200, 20, (7680, 4320), 8, 0);
+        assert!(check_pixel_budget("sheet", w, h).is_err());
+        let small = [(RgbaImage::new(4, 4), 0.0), (RgbaImage::new(4, 4), 1.0)];
+        assert!(try_contact_sheet(&small, 2, 1, None).is_ok());
     }
 
     #[test]
@@ -1163,27 +1381,29 @@ mod tests {
     #[test]
     fn gif_two_pass_args() {
         let p = joined(&gif_palette_args(
-            Path::new("a.mp4"),
-            Path::new("p.png"),
+            Path::new("/t/a.mp4"),
+            Path::new("/t/p.png"),
             15,
             640,
         ));
         assert_eq!(
             p,
-            "-hide_banner -nostdin -y -i a.mp4 -vf fps=15,scale=min(iw\\,640):-1:flags=lanczos,palettegen=stats_mode=diff p.png"
+            "-hide_banner -nostdin -y -i file:/t/a.mp4 -vf fps=15,scale=min(iw\\,640):-1:flags=lanczos,palettegen=stats_mode=diff file:/t/p.png"
         );
         let e = joined(&gif_encode_args(
-            Path::new("a.mp4"),
-            Path::new("p.png"),
-            Path::new("o.gif"),
+            Path::new("/t/a.mp4"),
+            Path::new("/t/p.png"),
+            Path::new("/t/o.gif"),
             15,
             0,
         ));
-        assert!(e.contains("-i a.mp4 -i p.png -lavfi [0:v]fps=15[x];[x][1:v]paletteuse"));
+        assert!(e.contains(
+            "-i file:/t/a.mp4 -i file:/t/p.png -lavfi [0:v]fps=15[x];[x][1:v]paletteuse"
+        ));
         let e = joined(&gif_encode_args(
-            Path::new("a.mp4"),
-            Path::new("p.png"),
-            Path::new("o.gif"),
+            Path::new("/t/a.mp4"),
+            Path::new("/t/p.png"),
+            Path::new("/t/o.gif"),
             0,
             0,
         ));
@@ -1212,14 +1432,14 @@ mod tests {
         assert_eq!(pos[0], (10, 30));
         assert_eq!(pos[4], (120, 90));
         let a = joined(&frame_args(
-            Path::new("v.mp4"),
+            Path::new("/t/v.mp4"),
             12.5,
             320,
-            Path::new("f.png"),
+            Path::new("/t/f.png"),
         ));
         assert_eq!(
             a,
-            "-hide_banner -nostdin -y -ss 12.500 -i v.mp4 -frames:v 1 -vf scale=320:-2 f.png"
+            "-hide_banner -nostdin -y -ss 12.500 -i file:/t/v.mp4 -frames:v 1 -vf scale=320:-2 file:/t/f.png"
         );
         let sheet = contact_sheet(
             &[(RgbaImage::new(40, 30), 1.0), (RgbaImage::new(40, 30), 2.0)],

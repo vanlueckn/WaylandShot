@@ -28,6 +28,8 @@ const ZOOM_STEPS: &[f64] = &[
     32.0,
 ];
 const ACCENT: (f64, f64, f64) = (0.21, 0.52, 0.89);
+/// Memory the undo history may hold in image buffers before old steps are dropped.
+const HISTORY_BYTES: usize = 1 << 30;
 
 pub enum Drag {
     None,
@@ -68,7 +70,9 @@ pub struct State {
     /// Device pixels per image pixel.
     pub zoom: f64,
     pub cache: Option<ImageSurface>,
-    base_cache: Option<(*const RgbaImage, Bgra)>,
+    /// Converted base image. The `Weak` keeps the allocation (not the pixels) alive, so its
+    /// address cannot be reused by a new base image while cached.
+    base_cache: Option<(Weak<RgbaImage>, Bgra)>,
     /// Render of the shapes below the one being dragged: `(first index not included, pixels)`.
     prefix: Option<(usize, Bgra)>,
     pub crop: Option<Rect>,
@@ -112,10 +116,34 @@ impl State {
         self.selected.and_then(|id| self.doc.get(id))
     }
 
+    /// The document was saved: it is unmodified again, and further style edits start a new
+    /// undo step (and revision) instead of silently joining the saved one.
+    pub fn mark_saved(&mut self, path: PathBuf) {
+        self.saved_rev = self.doc.rev;
+        self.file_path = Some(path);
+        self.style_session = None;
+    }
+
+    /// End any mouse drag without touching the document (the change so far is kept).
+    fn abort_drag(&mut self) {
+        self.drag = Drag::None;
+        self.prefix = None;
+    }
+
+    fn image_rect(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.doc.width() as f64, self.doc.height() as f64)
+    }
+
     fn base_bgra(&mut self) -> &Bgra {
-        let ptr = std::rc::Rc::as_ptr(&self.doc.base);
-        if self.base_cache.as_ref().is_none_or(|(p, _)| *p != ptr) {
-            self.base_cache = Some((ptr, render::rgba_to_bgra(&self.doc.base)));
+        let stale = self
+            .base_cache
+            .as_ref()
+            .is_none_or(|(w, _)| !std::ptr::eq(w.as_ptr(), Rc::as_ptr(&self.doc.base)));
+        if stale {
+            self.base_cache = Some((
+                Rc::downgrade(&self.doc.base),
+                render::rgba_to_bgra(&self.doc.base),
+            ));
         }
         &self.base_cache.as_ref().unwrap().1
     }
@@ -160,6 +188,10 @@ pub struct Editor {
     pos_label: gtk::Label,
     context_menu: gtk::PopoverMenu,
     text_editor: RefCell<Option<(gtk::Popover, gtk::TextView)>>,
+    /// Transparency checkerboard, built once.
+    checker: std::cell::OnceCell<Option<cairo::SurfacePattern>>,
+    /// Accumulated Ctrl+scroll delta (smooth scrolling sends many small events).
+    zoom_scroll: Cell<f64>,
     pub actions: gio::SimpleActionGroup,
     pub st: RefCell<State>,
     callback: RefCell<Option<Box<dyn Fn(EditorOutcome)>>>,
@@ -393,10 +425,11 @@ impl Editor {
         context_menu.set_halign(gtk::Align::Start);
         context_menu.set_parent(&canvas);
 
+        let (image, too_large) = sanitize_image(image);
         let doc = Document::new(image);
         let st = State {
             doc,
-            history: History::new(100),
+            history: History::new(100).with_budget(HISTORY_BYTES, Document::buffers),
             cfg,
             tool,
             selected: None,
@@ -432,6 +465,8 @@ impl Editor {
             pos_label,
             context_menu,
             text_editor: RefCell::new(None),
+            checker: std::cell::OnceCell::new(),
+            zoom_scroll: Cell::new(0.0),
             actions: gio::SimpleActionGroup::new(),
             st: RefCell::new(st),
             callback: RefCell::new(Some(callback)),
@@ -445,6 +480,9 @@ impl Editor {
         ed.set_tool(tool);
         ed.update_chrome();
         ed.update_canvas_size();
+        if too_large {
+            ed.toast("The image was too large and has been scaled down");
+        }
         ed
     }
 
@@ -566,7 +604,9 @@ impl Editor {
         add("upload", |ed| ed.finish(Finish::Upload));
         add("close", |ed| ed.request_close());
         add("edit-text", |ed| {
-            if let Some(id) = ed.st.borrow().selected {
+            // Copy first: an `if let` scrutinee's borrow would live across `edit_text`.
+            let selected = ed.st.borrow().selected;
+            if let Some(id) = selected {
                 ed.clone().edit_text(id, true);
             }
         });
@@ -780,8 +820,19 @@ impl Editor {
             {
                 return glib::Propagation::Proceed;
             }
+            // Touchpads report pixels; treat ~20 px like one wheel notch.
+            let dy = if c.unit() == gdk::ScrollUnit::Surface {
+                dy / 20.0
+            } else {
+                dy
+            };
             with(&w, |ed| {
-                ed.zoom_step(if dy < 0.0 { 1 } else { -1 }, pointer.get())
+                let mut acc = ed.zoom_scroll.get();
+                let steps = scroll_zoom_steps(&mut acc, dy);
+                ed.zoom_scroll.set(acc);
+                if steps != 0 {
+                    ed.zoom_step(steps, pointer.get());
+                }
             });
             glib::Propagation::Stop
         });
@@ -977,18 +1028,8 @@ impl Editor {
         cr.rectangle(0.0, 0.0, w, h);
         cr.clip();
         // Checkerboard for transparent areas, as a repeating 16×16 pattern.
-        if let Ok(tile) = ImageSurface::create(cairo::Format::Rgb24, 16, 16) {
-            if let Ok(tc) = cairo::Context::new(&tile) {
-                tc.set_source_rgb(0.95, 0.95, 0.95);
-                let _ = tc.paint();
-                tc.set_source_rgb(0.82, 0.82, 0.82);
-                tc.rectangle(0.0, 0.0, 8.0, 8.0);
-                tc.rectangle(8.0, 8.0, 8.0, 8.0);
-                let _ = tc.fill();
-            }
-            let pat = cairo::SurfacePattern::create(&tile);
-            pat.set_extend(cairo::Extend::Repeat);
-            let _ = cr.set_source(&pat);
+        if let Some(pat) = self.checker.get_or_init(checker_pattern) {
+            let _ = cr.set_source(pat);
             let _ = cr.paint();
         }
         cr.scale(scale, scale);
@@ -1183,7 +1224,11 @@ impl Editor {
             st.selected_shape()
                 .is_some_and(|s| s.kind == ShapeKind::Sticker)
         }) {
-            st.begin_change();
+            // Typing in the emoji entry is one undo step, like other sidebar edits.
+            if st.style_session != Some(id) {
+                st.begin_change();
+                st.style_session = Some(id);
+            }
             if let Some(s) = st.doc.get_mut(id) {
                 s.text = emoji.to_string();
             }
@@ -1264,8 +1309,10 @@ impl Editor {
                 (Some(h), Some(c)) => Drag::CropResize { handle: h, orig: c },
                 (None, Some(c)) if c.contains(p) => Drag::CropMove { start: p, orig: c },
                 _ => {
-                    st.crop = Some(Rect::new(p.x, p.y, 0.0, 0.0));
-                    Drag::CropNew { anchor: p }
+                    // The margin around the image is clickable too: start on the image edge.
+                    let anchor = clamp_to(p, st.image_rect());
+                    st.crop = Some(Rect::new(anchor.x, anchor.y, 0.0, 0.0));
+                    Drag::CropNew { anchor }
                 }
             };
             drop(st);
@@ -1367,8 +1414,17 @@ impl Editor {
         let p = self.to_image(x, y);
         let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
         let mut st = self.st.borrow_mut();
+        let is_crop_drag = matches!(
+            st.drag,
+            Drag::CropNew { .. } | Drag::CropMove { .. } | Drag::CropResize { .. }
+        );
+        if is_crop_drag && st.tool != Tool::Crop {
+            // The crop was applied or cancelled mid-drag (e.g. by a double click).
+            st.abort_drag();
+            return;
+        }
         let (iw, ih) = (st.doc.width() as f64, st.doc.height() as f64);
-        let image_rect = Rect::new(0.0, 0.0, iw, ih);
+        let image_rect = st.image_rect();
         let mut crop = st.crop;
         match &st.drag {
             Drag::None => return,
@@ -1403,25 +1459,15 @@ impl Editor {
                 }
             }
             Drag::CropNew { anchor } => {
-                let p = Point::new(p.x.clamp(0.0, iw), p.y.clamp(0.0, ih));
-                let mut r = Rect::from_points(*anchor, p);
-                if shift {
-                    let d = r.w.max(r.h);
-                    r = Rect::from_points(
-                        *anchor,
-                        Point::new(
-                            anchor.x + d.copysign(p.x - anchor.x),
-                            anchor.y + d.copysign(p.y - anchor.y),
-                        ),
-                    );
-                }
-                crop = Some(r);
+                let p = clamp_to(p, image_rect);
+                crop = Some(if shift {
+                    crop_square(*anchor, p, image_rect)
+                } else {
+                    Rect::from_points(*anchor, p)
+                });
             }
             Drag::CropMove { start, orig } => {
-                let d = p.sub(*start);
-                let dx = d.x.clamp(-orig.x, iw - orig.right());
-                let dy = d.y.clamp(-orig.y, ih - orig.bottom());
-                crop = Some(orig.translate(Point::new(dx, dy)));
+                crop = Some(crop_moved(*orig, p.sub(*start), image_rect));
             }
             Drag::CropResize { handle, orig } => {
                 let p = Point::new(p.x.clamp(0.0, iw), p.y.clamp(0.0, ih));
@@ -1431,10 +1477,7 @@ impl Editor {
                     .or(Some(Rect::new(p.x, p.y, 0.0, 0.0)));
             }
         }
-        if matches!(
-            st.drag,
-            Drag::CropNew { .. } | Drag::CropMove { .. } | Drag::CropResize { .. }
-        ) {
+        if is_crop_drag {
             st.crop = crop;
             let label = crop
                 .map(|c| format!("{} × {}", c.w.round(), c.h.round()))
@@ -1502,9 +1545,11 @@ impl Editor {
             }
             Drag::CropNew { .. } | Drag::CropMove { .. } | Drag::CropResize { .. } => {
                 let mut st = self.st.borrow_mut();
-                if st.crop.is_some_and(|c| c.w < 2.0 || c.h < 2.0) {
-                    st.crop = None;
-                }
+                let image_rect = st.image_rect();
+                st.crop = st
+                    .crop
+                    .and_then(|c| c.intersect(&image_rect))
+                    .filter(|c| c.w >= 2.0 && c.h >= 2.0);
                 drop(st);
                 self.pos_label.set_text("");
                 sidebar::rebuild(self);
@@ -1530,20 +1575,19 @@ impl Editor {
         if button == gdk::BUTTON_PRIMARY && n == 2 {
             let tool = self.st.borrow().tool;
             if tool == Tool::Crop {
-                if self.st.borrow().crop.is_some_and(|c| c.contains(p)) {
+                let inside = self.st.borrow().crop.is_some_and(|c| c.contains(p));
+                if inside {
                     self.apply_crop();
                 }
                 return;
             }
-            let hit = self.st.borrow().doc.hit(p, tol);
-            if let Some(id) = hit
-                && self
-                    .st
-                    .borrow()
-                    .doc
-                    .get(id)
-                    .is_some_and(|s| s.kind.is_text())
-            {
+            let hit = {
+                let st = self.st.borrow();
+                st.doc
+                    .hit(p, tol)
+                    .filter(|id| st.doc.get(*id).is_some_and(|s| s.kind.is_text()))
+            };
+            if let Some(id) = hit {
                 self.clone().edit_text(id, true);
             }
         }
@@ -1608,6 +1652,29 @@ impl Editor {
         let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
         let alt = mods.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
         let k = key.to_lower();
+        // While the mouse drags a shape or the crop rectangle, editing keys would change the
+        // document under the drag: only allow the harmless shortcuts.
+        let dragging = !matches!(self.st.borrow().drag, Drag::None);
+        if dragging {
+            let harmless = ctrl
+                && !alt
+                && matches!(
+                    k,
+                    Key::c
+                        | Key::_0
+                        | Key::KP_0
+                        | Key::_1
+                        | Key::KP_1
+                        | Key::plus
+                        | Key::equal
+                        | Key::KP_Add
+                        | Key::minus
+                        | Key::KP_Subtract
+                );
+            if !harmless {
+                return Stop;
+            }
+        }
         let act = |name: &str| {
             self.actions.activate_action(name, None);
             Stop
@@ -1636,7 +1703,11 @@ impl Editor {
         let has_sel = self.st.borrow().selected.is_some();
         match k {
             Key::Return | Key::KP_Enter => {
-                if self.st.borrow().tool == Tool::Crop && self.st.borrow().crop.is_some() {
+                let crop_pending = {
+                    let st = self.st.borrow();
+                    st.tool == Tool::Crop && st.crop.is_some()
+                };
+                if crop_pending {
                     self.apply_crop();
                     Stop
                 } else {
@@ -1644,7 +1715,8 @@ impl Editor {
                 }
             }
             Key::Escape => {
-                if self.st.borrow().crop.is_some() {
+                let has_crop = self.st.borrow().crop.is_some();
+                if has_crop {
                     self.st.borrow_mut().crop = None;
                     sidebar::rebuild(self);
                     self.canvas.queue_draw();
@@ -1711,6 +1783,8 @@ impl Editor {
                 st.selected = None;
             }
             st.hover = None;
+            // The canvas size may have changed: a pending crop rectangle no longer applies.
+            st.crop = None;
         }
         self.update_canvas_size();
         self.changed();
@@ -1784,6 +1858,7 @@ impl Editor {
     pub fn apply_crop(self: &Rc<Self>) {
         let mut st = self.st.borrow_mut();
         let Some(c) = st.crop.take() else { return };
+        st.abort_drag();
         let r = Rect::new(c.x.round(), c.y.round(), c.w.round(), c.h.round());
         st.begin_change();
         if !st.doc.crop(r) {
@@ -1820,6 +1895,18 @@ impl Editor {
         let mut st = self.st.borrow_mut();
         st.cfg.padding = pad;
         st.cfg.padding_color = color;
+        let grow = 2 * pad as u64;
+        let (w, h) = (st.doc.width() as u64 + grow, st.doc.height() as u64 + grow);
+        // Short-circuits before the casts can truncate.
+        if w > render::MAX_DIM as u64
+            || h > render::MAX_DIM as u64
+            || !render::fits_surface(w as u32, h as u32)
+        {
+            drop(st);
+            self.toast("The padded image would be too large");
+            return;
+        }
+        st.abort_drag();
         st.begin_change();
         st.doc.pad(pad, image::Rgba(color.to_rgba8()));
         drop(st);
@@ -1830,6 +1917,7 @@ impl Editor {
     pub fn flatten(self: &Rc<Self>, what: &str, f: impl FnOnce(RgbaImage) -> RgbaImage) {
         let mut st = self.st.borrow_mut();
         let had_shapes = !st.doc.shapes.is_empty();
+        st.abort_drag();
         st.begin_change();
         st.doc.flatten_with(f);
         st.selected = None;
@@ -1843,6 +1931,8 @@ impl Editor {
     fn after_canvas_change(self: &Rc<Self>) {
         {
             let mut st = self.st.borrow_mut();
+            // Crop coordinates refer to the old canvas.
+            st.crop = None;
             if st.selected.is_some_and(|id| st.doc.get(id).is_none()) {
                 st.selected = None;
             }
@@ -1857,8 +1947,13 @@ impl Editor {
         if iw < 1.0 || ih < 1.0 {
             return;
         }
+        let Some(inserted) = InsertedImage::new(img) else {
+            self.toast(&format!("The image is too large ({iw} × {ih})"));
+            return;
+        };
         let id = {
             let mut st = self.st.borrow_mut();
+            st.abort_drag();
             let (cw, ch) = (st.doc.width() as f64, st.doc.height() as f64);
             let s = (cw * 0.8 / iw).min(ch * 0.8 / ih).min(1.0);
             let (w, h) = (iw * s, ih * s);
@@ -1873,7 +1968,7 @@ impl Editor {
                 style,
             );
             shape.end = Point::new(c.x + w / 2.0, c.y + h / 2.0);
-            shape.image = Some(InsertedImage::new(img));
+            shape.image = Some(inserted);
             st.doc.shapes.push(shape);
             id
         };
@@ -1887,16 +1982,26 @@ impl Editor {
     pub fn edit_text(self: Rc<Self>, id: u64, record: bool) {
         let (text, bounds) = {
             let mut st = self.st.borrow_mut();
-            let Some(s) = st.doc.get(id) else { return };
-            if !s.kind.is_text() {
+            if st.editing_text.is_some() || !st.doc.get(id).is_some_and(|s| s.kind.is_text()) {
                 return;
             }
+            // A double click also started a move drag with its own undo step: drop it, so the
+            // drag's end cannot discard the text edit's undo step.
+            if let Drag::Move { .. } | Drag::Resize { .. } = st.drag {
+                st.abort_drag();
+                st.cancel_change();
+            }
+            let Some(s) = st.doc.get(id) else { return };
             let r = (s.text.clone(), s.bounds());
             if record {
                 st.begin_change();
             }
             st.editing_text = Some(id);
             st.selected = Some(id);
+            // Only the edited shape and those above it re-render while typing.
+            if let Some(idx) = st.doc.index_of(id) {
+                st.start_prefix(idx);
+            }
             r
         };
         let original = text.clone();
@@ -1951,12 +2056,15 @@ impl Editor {
             });
         });
         let key = gtk::EventControllerKey::new();
-        let p2 = pop.clone();
+        // Weak: the popover owns the text view, which owns this controller.
+        let p2 = pop.downgrade();
         key.connect_key_pressed(move |_, k, _, m| {
             if matches!(k, gdk::Key::Return | gdk::Key::KP_Enter)
                 && m.contains(gdk::ModifierType::CONTROL_MASK)
             {
-                p2.popdown();
+                if let Some(p) = p2.upgrade() {
+                    p.popdown();
+                }
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -1969,6 +2077,7 @@ impl Editor {
                 ed.text_editor.borrow_mut().take();
                 let mut st = ed.st.borrow_mut();
                 st.editing_text = None;
+                st.prefix = None;
                 let text = st.doc.get(id).map(|s| s.text.clone()).unwrap_or_default();
                 if text.trim().is_empty() {
                     if record {
@@ -2063,6 +2172,110 @@ enum Reorder {
     Back,
 }
 
+/// `p` moved inside `r`.
+fn clamp_to(p: Point, r: Rect) -> Point {
+    Point::new(p.x.max(r.x).min(r.right()), p.y.max(r.y).min(r.bottom()))
+}
+
+/// Square crop from `anchor` towards `p`, kept inside `img` (`anchor` must lie inside it).
+fn crop_square(anchor: Point, p: Point, img: Rect) -> Rect {
+    let (sx, sy) = (
+        if p.x >= anchor.x { 1.0 } else { -1.0 },
+        if p.y >= anchor.y { 1.0 } else { -1.0 },
+    );
+    let room_x = if sx > 0.0 {
+        img.right() - anchor.x
+    } else {
+        anchor.x - img.x
+    };
+    let room_y = if sy > 0.0 {
+        img.bottom() - anchor.y
+    } else {
+        anchor.y - img.y
+    };
+    let d = (p.x - anchor.x)
+        .abs()
+        .max((p.y - anchor.y).abs())
+        .min(room_x)
+        .min(room_y)
+        .max(0.0);
+    Rect::from_points(anchor, Point::new(anchor.x + sx * d, anchor.y + sy * d))
+}
+
+/// `orig` moved by `d` but kept inside `img`; a rectangle larger than `img` is trimmed.
+fn crop_moved(orig: Rect, d: Point, img: Rect) -> Rect {
+    // `f64::clamp` panics when lo > hi (crop larger than the image).
+    let shift = |v: f64, lo: f64, hi: f64| if lo > hi { lo } else { v.clamp(lo, hi) };
+    let dx = shift(d.x, img.x - orig.x, img.right() - orig.right());
+    let dy = shift(d.y, img.y - orig.y, img.bottom() - orig.bottom());
+    let r = orig.translate(Point::new(dx, dy));
+    r.intersect(&img).unwrap_or(r)
+}
+
+/// Accumulate a Ctrl+scroll delta (in wheel notches) and return the zoom steps to take:
+/// +1 zooms in (scrolling up), -1 zooms out, 0 waits for more scrolling.
+fn scroll_zoom_steps(acc: &mut f64, dy: f64) -> i32 {
+    if dy == 0.0 || !dy.is_finite() {
+        return 0;
+    }
+    if *acc != 0.0 && acc.signum() != dy.signum() {
+        *acc = 0.0;
+    }
+    *acc += dy;
+    if acc.abs() < 1.0 {
+        return 0;
+    }
+    let steps = if *acc < 0.0 { 1 } else { -1 };
+    *acc = 0.0;
+    steps
+}
+
+fn checker_pattern() -> Option<cairo::SurfacePattern> {
+    let tile = ImageSurface::create(cairo::Format::Rgb24, 16, 16).ok()?;
+    {
+        let tc = cairo::Context::new(&tile).ok()?;
+        tc.set_source_rgb(0.95, 0.95, 0.95);
+        let _ = tc.paint();
+        tc.set_source_rgb(0.82, 0.82, 0.82);
+        tc.rectangle(0.0, 0.0, 8.0, 8.0);
+        tc.rectangle(8.0, 8.0, 8.0, 8.0);
+        let _ = tc.fill();
+    }
+    let pat = cairo::SurfacePattern::create(&tile);
+    pat.set_extend(cairo::Extend::Repeat);
+    Some(pat)
+}
+
+/// Make the image usable as a canvas: empty images become 1×1 transparent, images too large
+/// for a cairo surface are scaled down. Returns the image and whether it was scaled.
+fn sanitize_image(image: RgbaImage) -> (RgbaImage, bool) {
+    let (w, h) = image.dimensions();
+    if w == 0 || h == 0 {
+        return (RgbaImage::new(1, 1), false);
+    }
+    if render::fits_surface(w, h) {
+        return (image, false);
+    }
+    let (nw, nh) = fit_dimensions(w, h);
+    log::warn!("editor: {w}×{h} image too large, scaling to {nw}×{nh}");
+    let scaled = image::imageops::resize(&image, nw, nh, image::imageops::FilterType::Triangle);
+    (scaled, true)
+}
+
+/// Largest size with the aspect ratio of `w`×`h` that fits a cairo surface.
+fn fit_dimensions(w: u32, h: u32) -> (u32, u32) {
+    let (wf, hf) = (w as f64, h as f64);
+    let max_pixels = (i32::MAX / 4) as f64;
+    let max = render::MAX_DIM as f64;
+    let s = (max / wf)
+        .min(max / hf)
+        .min((max_pixels / (wf * hf)).sqrt())
+        .min(1.0);
+    let nw = ((wf * s).floor() as u32).clamp(1, render::MAX_DIM);
+    let nh = ((hf * s).floor() as u32).clamp(1, render::MAX_DIM);
+    (nw, nh)
+}
+
 fn map_point(
     from: &impl IsA<gtk::Widget>,
     to: &impl IsA<gtk::Widget>,
@@ -2105,4 +2318,75 @@ fn draw_badge(cr: &cairo::Context, text: &str, x: f64, y: f64) {
     cr.move_to(x + 6.0, y + 3.0);
     cr.set_source_rgb(1.0, 1.0, 1.0);
     pangocairo::functions::show_layout(cr, &layout);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn img() -> Rect {
+        Rect::new(0.0, 0.0, 100.0, 50.0)
+    }
+
+    #[test]
+    fn crop_move_stays_inside_without_panicking() {
+        let r = crop_moved(
+            Rect::new(10.0, 10.0, 20.0, 20.0),
+            Point::new(500.0, -500.0),
+            img(),
+        );
+        assert_eq!(r, Rect::new(80.0, 0.0, 20.0, 20.0));
+        // Wider and taller than the image (min > max for f64::clamp): trimmed, no panic.
+        let r = crop_moved(
+            Rect::new(-5.0, -5.0, 200.0, 80.0),
+            Point::new(3.0, 3.0),
+            img(),
+        );
+        assert_eq!(r, img());
+    }
+
+    #[test]
+    fn crop_square_is_clamped() {
+        // Plenty of room: square of the larger side.
+        let r = crop_square(Point::new(10.0, 10.0), Point::new(30.0, 20.0), img());
+        assert_eq!(r, Rect::new(10.0, 10.0, 20.0, 20.0));
+        // Limited by the bottom edge.
+        let r = crop_square(Point::new(10.0, 30.0), Point::new(90.0, 40.0), img());
+        assert_eq!(r, Rect::new(10.0, 30.0, 20.0, 20.0));
+        // Towards the top-left.
+        let r = crop_square(Point::new(20.0, 20.0), Point::new(0.0, 15.0), img());
+        assert_eq!(r, Rect::new(0.0, 0.0, 20.0, 20.0));
+        assert_eq!(
+            clamp_to(Point::new(-5.0, 70.0), img()),
+            Point::new(0.0, 50.0)
+        );
+    }
+
+    #[test]
+    fn scroll_accumulates_smooth_deltas() {
+        let mut acc = 0.0;
+        assert_eq!(scroll_zoom_steps(&mut acc, 0.0), 0);
+        assert_eq!(scroll_zoom_steps(&mut acc, -0.4), 0);
+        assert_eq!(scroll_zoom_steps(&mut acc, -0.4), 0);
+        assert_eq!(scroll_zoom_steps(&mut acc, -0.4), 1);
+        // A direction change starts over.
+        assert_eq!(scroll_zoom_steps(&mut acc, -0.5), 0);
+        assert_eq!(scroll_zoom_steps(&mut acc, 0.6), 0);
+        assert_eq!(scroll_zoom_steps(&mut acc, 0.6), -1);
+        // Discrete wheel notches step once each.
+        assert_eq!(scroll_zoom_steps(&mut acc, 1.0), -1);
+        assert_eq!(scroll_zoom_steps(&mut acc, -1.0), 1);
+    }
+
+    #[test]
+    fn oversized_images_are_scaled_to_fit() {
+        let (w, h) = fit_dimensions(40000, 20000);
+        assert!(render::fits_surface(w, h), "{w}×{h}");
+        assert!((w as f64 / h as f64 - 2.0).abs() < 0.01);
+        let (w, h) = fit_dimensions(30000, 30000);
+        assert!(render::fits_surface(w, h), "{w}×{h}");
+        assert_eq!(fit_dimensions(100, 10), (100, 10));
+        let (img, scaled) = sanitize_image(RgbaImage::new(0, 0));
+        assert_eq!((img.dimensions(), scaled), ((1, 1), false));
+    }
 }

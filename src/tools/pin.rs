@@ -3,7 +3,7 @@
 
 #![allow(dead_code)]
 
-use super::effects::{to_surface, to_texture};
+use super::effects::{to_surface_fitted, to_texture};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
@@ -20,10 +20,12 @@ thread_local! {
 }
 
 struct Pin {
-    window: gtk::Window,
+    /// Weak: the window keeps the `Pin` alive, not the other way round.
+    window: glib::WeakRef<gtk::Window>,
     area: gtk::DrawingArea,
     frame: gtk::Box,
     img: RgbaImage,
+    /// Display surface; downscaled when the image exceeds cairo's size limit.
     surface: gtk::cairo::ImageSurface,
     /// Device scale of the monitor (image pixels per logical pixel at 100 %).
     device_scale: f64,
@@ -52,15 +54,25 @@ impl Pin {
         self.area.set_content_width(w);
         self.area.set_content_height(h);
         // let the window shrink with its content
-        self.window.set_default_size(1, 1);
+        if let Some(w) = self.window.upgrade() {
+            w.set_default_size(1, 1);
+        }
         self.area.queue_draw();
     }
 
     fn move_to(&self, x: i32, y: i32) {
         self.pos.set((x, y));
-        if self.layer {
-            self.window.set_margin(Edge::Left, x);
-            self.window.set_margin(Edge::Top, y);
+        if self.layer
+            && let Some(w) = self.window.upgrade()
+        {
+            w.set_margin(Edge::Left, x);
+            w.set_margin(Edge::Top, y);
+        }
+    }
+
+    fn close(&self) {
+        if let Some(w) = self.window.upgrade() {
+            w.close();
         }
     }
 
@@ -74,7 +86,7 @@ impl Pin {
     }
 
     fn copy(&self) {
-        WidgetExt::display(&self.window)
+        WidgetExt::display(&self.area)
             .clipboard()
             .set_texture(&to_texture(&self.img));
     }
@@ -89,7 +101,8 @@ impl Pin {
             .initial_name(name)
             .build();
         let pin = self.clone();
-        dlg.save(Some(&self.window), gio::Cancellable::NONE, move |r| {
+        let parent = self.window.upgrade();
+        dlg.save(parent.as_ref(), gio::Cancellable::NONE, move |r| {
             if let Some(p) = r.ok().and_then(|f| f.path())
                 && let Err(e) = super::thumbnailer::save_image(&pin.img, &p, 95)
             {
@@ -129,6 +142,15 @@ pub fn pin_image(app: &impl IsA<gtk::Application>, img: RgbaImage) {
 
 /// Pin an image at a logical screen position (top-left), or centred when `None`.
 pub fn pin_image_at(app: &impl IsA<gtk::Application>, img: RgbaImage, pos: Option<(i32, i32)>) {
+    let Some((surface, _)) = to_surface_fitted(&img) else {
+        super::host::with(|h| {
+            (h.notify)(
+                "Cannot pin image",
+                &format!("{} × {} px is too large", img.width(), img.height()),
+            )
+        });
+        return;
+    };
     install_css();
     let window = gtk::Window::builder()
         .application(app)
@@ -160,10 +182,10 @@ pub fn pin_image_at(app: &impl IsA<gtk::Application>, img: RgbaImage, pos: Optio
     frame.append(&area);
 
     let pin = Rc::new(Pin {
-        window: window.clone(),
+        window: window.downgrade(),
         area: area.clone(),
         frame: frame.clone(),
-        surface: to_surface(&img),
+        surface,
         img,
         device_scale,
         zoom: Cell::new(1.0),
@@ -194,8 +216,8 @@ pub fn pin_image_at(app: &impl IsA<gtk::Application>, img: RgbaImage, pos: Optio
         #[weak]
         pin,
         move |_, cr, w, h| {
-            let s = w as f64 / pin.img.width() as f64;
-            let sy = h as f64 / pin.img.height() as f64;
+            let s = w as f64 / pin.surface.width() as f64;
+            let sy = h as f64 / pin.surface.height() as f64;
             cr.scale(s, sy);
             let _ = cr.set_source_surface(&pin.surface, 0.0, 0.0);
             let filter = if s * pin.device_scale >= 2.0 {
@@ -310,7 +332,10 @@ pub fn pin_image_at(app: &impl IsA<gtk::Application>, img: RgbaImage, pos: Optio
             if !pin.layer {
                 // regular toplevel: let the compositor move it
                 if let (Some(tl), Some(dev)) = (
-                    pin.window.surface().and_downcast::<gdk::Toplevel>(),
+                    pin.window
+                        .upgrade()
+                        .and_then(|w| w.surface())
+                        .and_downcast::<gdk::Toplevel>(),
                     g.device(),
                 ) {
                     let (x, y) = g.start_point().unwrap_or((0.0, 0.0));
@@ -399,7 +424,7 @@ pub fn pin_image_at(app: &impl IsA<gtk::Application>, img: RgbaImage, pos: Optio
         move |_, k, _, m| {
             let ctrl = m.contains(gdk::ModifierType::CONTROL_MASK);
             match k {
-                gdk::Key::Escape => pin.window.close(),
+                gdk::Key::Escape => pin.close(),
                 gdk::Key::c | gdk::Key::C if ctrl => pin.copy(),
                 gdk::Key::s | gdk::Key::S if ctrl => pin.save_as(),
                 gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => {
@@ -443,7 +468,7 @@ pub fn pin_image_at(app: &impl IsA<gtk::Application>, img: RgbaImage, pos: Optio
     act("copy", Box::new(|p| p.copy()));
     act("save", Box::new(|p| p.save_as()));
     act("zoom100", Box::new(|p| p.set_zoom(1.0)));
-    act("close", Box::new(|p| p.window.close()));
+    act("close", Box::new(|p| p.close()));
     act("close-all", Box::new(|_| close_all_pins()));
     let opacity = gio::SimpleAction::new("opacity", Some(glib::VariantTy::INT32));
     opacity.connect_activate(glib::clone!(
@@ -484,7 +509,8 @@ pub fn pin_image_at(app: &impl IsA<gtk::Application>, img: RgbaImage, pos: Optio
     group.add_action(&border);
     window.insert_action_group("pin", Some(&group));
 
-    // keep the Pin alive with its window and register it
+    // keep the Pin alive with its window (no cycle: the Pin only holds a weak reference)
+    // and register it
     window.connect_destroy(move |_| {
         let _ = &pin;
     });

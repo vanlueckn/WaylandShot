@@ -151,13 +151,31 @@ pub fn sanitize_file_name(name: &str) -> String {
             }
         })
         .collect();
-    let cleaned = cleaned.trim().trim_matches('.').to_string();
-    let cleaned: String = cleaned.chars().take(200).collect();
+    let cleaned = cleaned.trim().trim_matches('.');
+    let cleaned = truncate_bytes(cleaned, MAX_NAME_BYTES)
+        .trim_end()
+        .trim_end_matches('.');
     if cleaned.is_empty() {
         "file".into()
     } else {
-        cleaned
+        cleaned.to_string()
     }
+}
+
+/// Byte budget for a file name stem: file systems limit names to 255 *bytes*, which leaves
+/// room for a ` (n)` uniqueness suffix and an extension.
+pub const MAX_NAME_BYTES: usize = 200;
+
+/// The longest prefix of `s` with at most `max` bytes that ends on a char boundary.
+pub fn truncate_bytes(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 #[cfg(test)]
@@ -185,5 +203,21 @@ mod tests {
     fn sanitizes() {
         assert_eq!(sanitize_file_name("a/b:c?"), "a_b_c_");
         assert_eq!(sanitize_file_name("  "), "file");
+    }
+
+    #[test]
+    fn truncates_by_bytes_on_char_boundaries() {
+        assert_eq!(truncate_bytes("abc", 10), "abc");
+        assert_eq!(truncate_bytes("abc", 2), "ab");
+        // "é" is 2 bytes, "日" 3, "😀" 4: never split one.
+        assert_eq!(truncate_bytes("éé", 3), "é");
+        assert_eq!(truncate_bytes("日本", 5), "日");
+        assert_eq!(truncate_bytes("😀", 3), "");
+        let long = "日".repeat(200);
+        let s = sanitize_file_name(&long);
+        assert!(s.len() <= MAX_NAME_BYTES);
+        assert_eq!(s, "日".repeat(MAX_NAME_BYTES / 3));
+        let emoji = sanitize_file_name(&"😀".repeat(100));
+        assert!(emoji.len() <= MAX_NAME_BYTES && emoji.chars().all(|c| c == '😀'));
     }
 }

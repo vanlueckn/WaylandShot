@@ -7,6 +7,8 @@ use crate::config::{
 };
 use crate::upload::Category;
 use adw::prelude::*;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -125,6 +127,7 @@ fn destination_row(s: &Shared<TaskSettings>, cat: Category) -> adw::ComboRow {
     let row = adw::ComboRow::builder()
         .title(cat.label())
         .model(&gtk::StringList::new(&names))
+        .expression(crate::ui::string_expression())
         .enable_search(true)
         .build();
     let current = {
@@ -188,40 +191,67 @@ fn actions_group(s: &Shared<TaskSettings>) -> adw::PreferencesGroup {
     let add = gtk::Button::from_icon_name("list-add-symbolic");
     add.add_css_class("flat");
     g.set_header_suffix(Some(&add));
-    let rebuild: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
-    let rows: Rc<RefCell<Vec<adw::ExpanderRow>>> = Rc::new(RefCell::new(Vec::new()));
+    // Rows are tracked weakly and the rebuild refers to itself weakly: no Rc cycle through the
+    // row signal handlers. `generation` changes whenever an action is removed, so rows built
+    // before that (whose indices may be stale until the deferred rebuild) stop editing.
+    let rows: Rc<RefCell<Vec<gtk::glib::WeakRef<adw::ExpanderRow>>>> = Rc::default();
+    let generation: Rc<std::cell::Cell<u64>> = Rc::default();
     let r: Rc<dyn Fn()> = {
         let g = g.downgrade();
         let s = s.clone();
-        let rows = rows.clone();
-        let rebuild = rebuild.clone();
-        Rc::new(move || {
+        crate::ui::self_ref_fn(move |me| {
             let Some(g) = g.upgrade() else { return };
             for row in rows.borrow_mut().drain(..) {
-                g.remove(&row);
+                if let Some(row) = row.upgrade() {
+                    g.remove(&row);
+                }
             }
+            let built = generation.get();
             let count = s.borrow().actions.len();
             for i in 0..count {
                 let a = s.borrow().actions[i].clone();
                 let exp = adw::ExpanderRow::builder()
-                    .title(if a.name.is_empty() { "Action" } else { &a.name })
-                    .subtitle(format!("{} {}", a.command, a.args))
+                    .title(
+                        gtk::glib::markup_escape_text(if a.name.is_empty() {
+                            "Action"
+                        } else {
+                            &a.name
+                        })
+                        .as_str(),
+                    )
+                    .subtitle(
+                        gtk::glib::markup_escape_text(&format!("{} {}", a.command, a.args))
+                            .as_str(),
+                    )
                     .show_enable_switch(true)
                     .enable_expansion(a.enabled)
                     .build();
-                let s2 = s.clone();
-                exp.connect_enable_expansion_notify(move |e| {
-                    if let Some(a) = s2.borrow_mut().actions.get_mut(i) {
-                        a.enabled = e.enables_expansion();
-                    }
-                });
+                // Apply `f` to this row's action if the list was not restructured since.
+                let edit = {
+                    let s = s.clone();
+                    let generation = generation.clone();
+                    Rc::new(move |f: &dyn Fn(&mut ExternalAction)| {
+                        if generation.get() != built {
+                            return;
+                        }
+                        if let Some(a) = s.borrow_mut().actions.get_mut(i) {
+                            f(a);
+                        }
+                    })
+                };
+                {
+                    let edit = edit.clone();
+                    exp.connect_enable_expansion_notify(move |e| {
+                        let v = e.enables_expansion();
+                        edit(&|a| a.enabled = v);
+                    });
+                }
                 let field = |title: &str, value: String, set: fn(&mut ExternalAction, String)| {
                     let row = adw::EntryRow::builder().title(title).text(value).build();
-                    let s = s.clone();
+                    let edit = edit.clone();
                     row.connect_changed(move |r| {
-                        if let Some(a) = s.borrow_mut().actions.get_mut(i) {
-                            set(a, r.text().to_string());
-                        }
+                        let v = r.text().to_string();
+                        edit(&|a| set(a, v.clone()));
                     });
                     row
                 };
@@ -236,20 +266,28 @@ fn actions_group(s: &Shared<TaskSettings>) -> adw::PreferencesGroup {
                 let del = adw::ButtonRow::builder().title("Remove action").build();
                 del.add_css_class("destructive-action");
                 let s3 = s.clone();
-                let rb = rebuild.clone();
-                del.connect_activated(move |_| {
-                    s3.borrow_mut().actions.remove(i);
-                    if let Some(f) = rb.borrow().clone() {
-                        glib_idle(f);
+                let generation = generation.clone();
+                let rb = crate::ui::deferred(me);
+                del.connect_activated(move |row| {
+                    // The rebuild runs from idle; ignore further activations until then.
+                    row.set_sensitive(false);
+                    if generation.get() != built {
+                        return;
                     }
+                    let mut st = s3.borrow_mut();
+                    if i < st.actions.len() {
+                        st.actions.remove(i);
+                        generation.set(built + 1);
+                    }
+                    drop(st);
+                    rb();
                 });
                 exp.add_row(&del);
                 g.add(&exp);
-                rows.borrow_mut().push(exp);
+                rows.borrow_mut().push(exp.downgrade());
             }
         })
     };
-    *rebuild.borrow_mut() = Some(r.clone());
     {
         let s = s.clone();
         let r = r.clone();
@@ -266,12 +304,13 @@ fn actions_group(s: &Shared<TaskSettings>) -> adw::PreferencesGroup {
     g
 }
 
-fn glib_idle(f: Rc<dyn Fn()>) {
-    gtk::glib::idle_add_local_once(move || f());
-}
-
-/// All task settings pages for a shared TaskSettings value.
-pub fn task_pages(s: &Shared<TaskSettings>) -> Vec<adw::PreferencesPage> {
+/// All task settings pages for a shared TaskSettings value. `edited_later` is called after
+/// edits that complete asynchronously (the image effects window), which may happen after the
+/// settings dialog has been closed.
+pub fn task_pages(
+    s: &Shared<TaskSettings>,
+    edited_later: Rc<dyn Fn()>,
+) -> Vec<adw::PreferencesPage> {
     // General
     let general = page("General", "preferences-system-symbolic");
     let g = group("Notifications", "");
@@ -505,9 +544,11 @@ pub fn task_pages(s: &Shared<TaskSettings>) -> Vec<adw::PreferencesPage> {
                 image::Rgba([(x / 2) as u8, (y / 2) as u8, 180, 255])
             });
             let s = s.clone();
+            let edited_later = edited_later.clone();
             crate::tools::effects::open_effects_window(&app().gtk, sample, preset, move |res| {
                 if let Some((_, p)) = res {
                     s.borrow_mut().image.effects = p;
+                    edited_later();
                 }
             });
         });
@@ -719,20 +760,101 @@ pub fn task_pages(s: &Shared<TaskSettings>) -> Vec<adw::PreferencesPage> {
     vec![tasks, general, cap, img, rec, up, actions]
 }
 
+/// Write the fields the user changed (`edited` compared to `initial`) into `current` and keep
+/// everything else as it is now, so changes made elsewhere while a settings dialog was open
+/// (tray menu, main window menus, jobs, imports) are not overwritten with stale values.
+/// Nested structs are merged field by field; lists are replaced as a whole when changed.
+pub fn merge_changes<T: Serialize + DeserializeOwned + Clone>(
+    initial: &T,
+    edited: &T,
+    current: &T,
+) -> T {
+    let (Ok(i), Ok(e), Ok(mut c)) = (
+        serde_json::to_value(initial),
+        serde_json::to_value(edited),
+        serde_json::to_value(current),
+    ) else {
+        return edited.clone();
+    };
+    merge_value(&i, &e, &mut c);
+    serde_json::from_value(c).unwrap_or_else(|_| edited.clone())
+}
+
+fn merge_value(initial: &Value, edited: &Value, current: &mut Value) {
+    if initial == edited {
+        return;
+    }
+    match (initial, edited, current) {
+        (Value::Object(i), Value::Object(e), Value::Object(c)) => {
+            for (k, ev) in e {
+                match (i.get(k), c.get_mut(k)) {
+                    (Some(iv), Some(cv)) => merge_value(iv, ev, cv),
+                    _ => {
+                        c.insert(k.clone(), ev.clone());
+                    }
+                }
+            }
+        }
+        (_, e, c) => *c = e.clone(),
+    }
+}
+
 /// Edit the default task settings (`workflow = None`) or a workflow's settings.
 pub fn open_task_settings(a: &App, workflow: Option<usize>) {
-    let initial = match workflow {
-        Some(i) => a
-            .config
-            .borrow()
-            .hotkeys
-            .hotkeys
-            .get(i)
-            .map(|h| h.task.clone())
-            .unwrap_or_default(),
-        None => a.config.borrow().app.default_task.clone(),
+    let key = match workflow {
+        Some(i) => format!("task-settings-{i}"),
+        None => "task-settings".to_string(),
     };
+    if crate::ui::present_existing(&key) {
+        return;
+    }
+    // The workflow's job identifies the entry when writing back: if the list changed while the
+    // dialog was open, a different workflow at the same index is not overwritten.
+    let (initial, job) = {
+        let cfg = a.config.borrow();
+        match workflow {
+            Some(i) => match cfg.hotkeys.hotkeys.get(i) {
+                Some(h) => (h.task.clone(), Some(h.job)),
+                None => return,
+            },
+            None => (cfg.app.default_task.clone(), None),
+        }
+    };
+    let baseline = Rc::new(RefCell::new(initial.clone()));
     let s = Rc::new(RefCell::new(initial));
+    // Write the changes made since the last commit back into the configuration.
+    let commit: Rc<dyn Fn()> = {
+        let s = s.clone();
+        Rc::new(move || {
+            let edited = s.borrow().clone();
+            let mut base = baseline.borrow_mut();
+            if *base == edited {
+                return;
+            }
+            let a = app();
+            {
+                let mut cfg = a.config.borrow_mut();
+                let target = match workflow {
+                    Some(i) => match cfg.hotkeys.hotkeys.get_mut(i) {
+                        Some(h) if Some(h.job) == job => &mut h.task,
+                        _ => {
+                            drop(cfg);
+                            crate::notify::error(
+                                "Workflow task settings not saved",
+                                &format!("Workflow #{} was changed or removed meanwhile.", i + 1),
+                            );
+                            return;
+                        }
+                    },
+                    None => &mut cfg.app.default_task,
+                };
+                *target = merge_changes(&base, &edited, target);
+            }
+            *base = edited;
+            drop(base);
+            a.save_config();
+        })
+    };
     let win = adw::PreferencesDialog::builder()
         .title(match workflow {
             Some(_) => "Workflow task settings",
@@ -742,22 +864,12 @@ pub fn open_task_settings(a: &App, workflow: Option<usize>) {
         .content_height(720)
         .search_enabled(true)
         .build();
-    for p in task_pages(&s) {
+    // Edits that finish after the dialog was closed (image effects window) are committed too.
+    for p in task_pages(&s, commit.clone()) {
         win.add(&p);
     }
-    win.connect_closed(move |_| {
-        let a = app();
-        let value = s.borrow().clone();
-        match workflow {
-            Some(i) => {
-                if let Some(h) = a.config.borrow_mut().hotkeys.hotkeys.get_mut(i) {
-                    h.task = value;
-                }
-            }
-            None => a.config.borrow_mut().app.default_task = value,
-        }
-        a.save_config();
-    });
+    win.connect_closed(move |_| commit());
+    crate::ui::register_dialog(&key, &win);
     win.present(crate::ui::parent_window().as_ref());
 }
 
@@ -768,6 +880,48 @@ fn autostart_path() -> std::path::PathBuf {
         .join("waylandshot.desktop")
 }
 
+/// Quote one argument of a desktop entry `Exec` key (Desktop Entry spec, "The Exec key"):
+/// arguments with reserved characters are double-quoted with `"`, `` ` ``, `$` and `\`
+/// backslash-escaped; then the general string escaping doubles every backslash, and `%` is
+/// written as `%%` since it introduces field codes.
+fn desktop_exec_arg(arg: &str) -> String {
+    const RESERVED: &[char] = &[
+        ' ', '\t', '\n', '"', '\'', '\\', '>', '<', '~', '|', '&', ';', '$', '*', '?', '#', '(',
+        ')', '`',
+    ];
+    let quoted = if arg.is_empty() || arg.contains(RESERVED) {
+        let mut q = String::from("\"");
+        for c in arg.chars() {
+            if matches!(c, '"' | '`' | '$' | '\\') {
+                q.push('\\');
+            }
+            q.push(c);
+        }
+        q.push('"');
+        q
+    } else {
+        arg.to_string()
+    };
+    let mut out = String::with_capacity(quoted.len());
+    for c in quoted.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '%' => out.push_str("%%"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn autostart_entry(exe: &str, icon: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=WaylandShot\nExec={} --background\nIcon={icon}\nX-GNOME-Autostart-enabled=true\n",
+        desktop_exec_arg(exe)
+    )
+}
+
 fn set_autostart(on: bool) {
     let p = autostart_path();
     if on {
@@ -775,21 +929,19 @@ fn set_autostart(on: bool) {
             .map(|e| e.to_string_lossy().into_owned())
             .unwrap_or_else(|_| "waylandshot".into());
         let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = std::fs::write(
-            &p,
-            format!(
-                "[Desktop Entry]\nType=Application\nName=WaylandShot\nExec={exe} --background\nIcon={icon}\nX-GNOME-Autostart-enabled=true\n",
-                icon = crate::config::app_icon_name()
-            ),
-        );
+        let _ = std::fs::write(&p, autostart_entry(&exe, crate::config::app_icon_name()));
     } else {
         let _ = std::fs::remove_file(p);
     }
 }
 
 pub fn open_app_settings(a: &App) {
-    let s: Shared<crate::config::ApplicationConfig> =
-        Rc::new(RefCell::new(a.config.borrow().app.clone()));
+    const KEY: &str = "app-settings";
+    if crate::ui::present_existing(KEY) {
+        return;
+    }
+    let initial = a.config.borrow().app.clone();
+    let s: Shared<crate::config::ApplicationConfig> = Rc::new(RefCell::new(initial.clone()));
     let win = adw::PreferencesDialog::builder()
         .title("Application settings")
         .content_width(720)
@@ -1018,14 +1170,13 @@ pub fn open_app_settings(a: &App) {
         let a = app();
         {
             let mut cfg = a.config.borrow_mut();
-            let mut new = s.borrow().clone();
-            // Keep values changed elsewhere while the window was open.
-            new.default_task = cfg.app.default_task.clone();
-            new.last_region = cfg.app.last_region;
-            cfg.app = new;
+            // Only write what was changed here; keep values changed elsewhere while the
+            // window was open (default task settings, last region, …).
+            cfg.app = merge_changes(&initial, &*s.borrow(), &cfg.app);
         }
         a.save_config();
     });
+    crate::ui::register_dialog(KEY, &win);
     win.present(crate::ui::parent_window().as_ref());
 }
 
@@ -1034,4 +1185,79 @@ fn split_list(v: &str) -> Vec<String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_keeps_concurrent_changes() {
+        let initial = TaskSettings::default();
+        let mut edited = initial.clone();
+        edited.destinations.image = "catbox".into();
+        edited.capture.delay_secs = 3.0;
+        // Changed elsewhere (tray / main window menu) while the dialog was open.
+        let mut current = initial.clone();
+        current.after_capture.upload_image_to_host = !initial.after_capture.upload_image_to_host;
+        current.destinations.text = "hastebin".into();
+
+        let merged = merge_changes(&initial, &edited, &current);
+        assert_eq!(merged.destinations.image, "catbox");
+        assert_eq!(merged.capture.delay_secs, 3.0);
+        assert_eq!(merged.destinations.text, "hastebin");
+        assert_eq!(
+            merged.after_capture.upload_image_to_host,
+            current.after_capture.upload_image_to_host
+        );
+    }
+
+    #[test]
+    fn merge_edit_wins_on_same_field_and_lists_replace() {
+        let initial = TaskSettings::default();
+        let mut edited = initial.clone();
+        edited.destinations.image = "imgbb".into();
+        edited.actions.clear();
+        let mut current = initial.clone();
+        current.destinations.image = "catbox".into();
+        let merged = merge_changes(&initial, &edited, &current);
+        assert_eq!(merged.destinations.image, "imgbb");
+        assert!(merged.actions.is_empty());
+    }
+
+    #[test]
+    fn merge_without_edits_returns_current() {
+        let initial = TaskSettings::default();
+        let mut current = initial.clone();
+        current.show_notification = !initial.show_notification;
+        assert_eq!(merge_changes(&initial, &initial, &current), current);
+    }
+
+    #[test]
+    fn exec_arg_plain_path_unquoted() {
+        assert_eq!(
+            desktop_exec_arg("/usr/bin/waylandshot"),
+            "/usr/bin/waylandshot"
+        );
+    }
+
+    #[test]
+    fn exec_arg_quotes_spaces_and_escapes() {
+        assert_eq!(
+            desktop_exec_arg("/home/me/My Apps/waylandshot"),
+            "\"/home/me/My Apps/waylandshot\""
+        );
+        // `$` and `"` get one backslash inside quotes, which the string escaping doubles.
+        assert_eq!(desktop_exec_arg("/a$b"), "\"/a\\\\$b\"");
+        assert_eq!(desktop_exec_arg("/a\"b"), "\"/a\\\\\"b\"");
+        // A literal backslash becomes four backslashes.
+        assert_eq!(desktop_exec_arg("/a\\b"), "\"/a\\\\\\\\b\"");
+        assert_eq!(desktop_exec_arg("/100%/x"), "/100%%/x");
+    }
+
+    #[test]
+    fn autostart_entry_has_quoted_exec() {
+        let e = autostart_entry("/opt/Wayland Shot/waylandshot", "waylandshot");
+        assert!(e.contains("\nExec=\"/opt/Wayland Shot/waylandshot\" --background\n"));
+    }
 }

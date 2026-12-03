@@ -236,6 +236,94 @@ impl Editor {
         self.undo();
         check("undo rotate", self.st.borrow().doc.shapes.len() > n0);
 
+        // Edit-text action (F2 / context menu) must not hold a state borrow across the editor.
+        self.set_tool(Tool::Select);
+        let tid = self
+            .st
+            .borrow()
+            .doc
+            .shapes
+            .iter()
+            .find(|s| s.kind.is_text() && !s.text.is_empty())
+            .map(|s| s.id);
+        if let Some(tid) = tid {
+            self.select(Some(tid));
+            self.actions.activate_action("edit-text", None);
+            check(
+                "edit-text action",
+                self.st.borrow().editing_text == Some(tid),
+            );
+            let editor = self.text_editor.borrow().clone();
+            if let Some((pop, _)) = editor {
+                pop.popdown();
+            }
+
+            // Double click on text: the move drag started by the second press is dropped and
+            // the text edit stays one undo step.
+            let (orig_text, c) = {
+                let st = self.st.borrow();
+                let s = st.doc.get(tid).unwrap();
+                (s.text.clone(), s.bounds().center())
+            };
+            let wc = self.to_widget(c);
+            self.drag_begin(wc.x, wc.y, gdk::ModifierType::empty());
+            self.clicked(gdk::BUTTON_PRIMARY, 2, wc.x, wc.y);
+            check(
+                "double click cancels move",
+                matches!(self.st.borrow().drag, Drag::None),
+            );
+            self.drag_end();
+            let editor = self.text_editor.borrow().clone();
+            if let Some((pop, view)) = editor {
+                view.buffer().set_text("Changed");
+                pop.popdown();
+            }
+            self.undo();
+            check(
+                "text edit undo",
+                self.st
+                    .borrow()
+                    .doc
+                    .get(tid)
+                    .is_some_and(|s| s.text == orig_text),
+            );
+        }
+
+        // Crop: starting in the margin clamps to the image; a double click applies the crop
+        // and the still running drag must not bring the crop rectangle back.
+        self.set_tool(Tool::Crop);
+        self.sim_drag(Point::new(-20.0, -20.0), Point::new(100.0, 80.0));
+        check(
+            "crop from margin",
+            self.st
+                .borrow()
+                .crop
+                .is_some_and(|c| near(c, Rect::new(0.0, 0.0, 100.0, 80.0))),
+        );
+        let wc = self.to_widget(Point::new(50.0, 40.0));
+        let none = gdk::ModifierType::empty();
+        self.drag_begin(wc.x, wc.y, none);
+        self.clicked(gdk::BUTTON_PRIMARY, 2, wc.x, wc.y);
+        self.drag_update(wc.x + 30.0, wc.y + 30.0, none);
+        self.drag_end();
+        check(
+            "double click crop",
+            self.st.borrow().crop.is_none()
+                && matches!(self.st.borrow().drag, Drag::None)
+                && self.st.borrow().doc.width() == 100,
+        );
+        self.undo();
+
+        // After saving, further style edits mark the document modified again.
+        self.set_tool(Tool::Select);
+        self.select(Some(id));
+        self.set_style(|s| s.border_size = 3.0);
+        self.st
+            .borrow_mut()
+            .mark_saved(std::env::temp_dir().join("waylandshot-selftest.png"));
+        self.set_style(|s| s.border_size = 4.0);
+        check("modified after save", self.st.borrow().modified());
+
         // Zoom.
         self.set_zoom(2.0, None);
         check("zoom 200%", (self.st.borrow().zoom - 2.0).abs() < 1e-9);

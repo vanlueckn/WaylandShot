@@ -5,28 +5,14 @@ use adw::prelude::*;
 use anyhow::{Context, Result, anyhow, bail};
 use gtk::{gio, glib};
 use image::RgbaImage;
-use std::cell::Cell;
-use std::path::PathBuf;
-use std::process::Command;
+use std::cell::{Cell, RefCell};
+use std::io::Write as _;
+use std::process::{Command, Stdio};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const NOT_INSTALLED: &str = "Tesseract is not installed. Install the `tesseract` package \
      and the language data you need (e.g. `tesseract-data-eng`).";
-
-fn temp_png_path() -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!(
-        "waylandshot-ocr-{}-{nanos}-{n}.png",
-        std::process::id()
-    ))
-}
 
 /// Prepare a screenshot for Tesseract: flatten transparency onto white and upscale small
 /// images (screen text is ~96 DPI, Tesseract works best around 300 DPI).
@@ -50,22 +36,35 @@ pub fn recognize(img: &RgbaImage, lang: &str) -> Result<String> {
     if img.width() == 0 || img.height() == 0 {
         bail!("Empty image");
     }
-    let path = temp_png_path();
+    // Pipe the PNG through stdin: no temporary file of the screenshot on disk.
+    let mut png = std::io::Cursor::new(Vec::new());
     prepare(img)
-        .save(&path)
-        .context("Cannot write temporary image")?;
+        .write_to(&mut png, image::ImageFormat::Png)
+        .context("Cannot encode image")?;
+    let png = png.into_inner();
     let mut cmd = Command::new("tesseract");
-    cmd.arg(&path).arg("stdout");
+    cmd.arg("stdin").arg("stdout");
     if !lang.trim().is_empty() {
         cmd.arg("-l").arg(lang.trim());
     }
-    let out = cmd.output();
-    let _ = std::fs::remove_file(&path);
-    let out = match out {
-        Ok(o) => o,
+    let child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(anyhow!(NOT_INSTALLED)),
         Err(e) => return Err(anyhow!(e).context("Cannot run tesseract")),
     };
+    // write from another thread so a full stdout pipe cannot deadlock us
+    let mut stdin = child.stdin.take().context("tesseract stdin")?;
+    let writer = std::thread::spawn(move || {
+        // a write error (tesseract exited early) shows up in its exit status / stderr
+        let _ = stdin.write_all(&png);
+    });
+    let out = child.wait_with_output().context("Cannot run tesseract")?;
+    let _ = writer.join();
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let msg = err
@@ -112,13 +111,23 @@ fn parse_lang_list(text: &str) -> Vec<String> {
     langs
 }
 
-/// Two-letter UI language for web translation targets.
+/// Language code of a locale value such as `de_DE.UTF-8`, `pt_BR` or `fil`: the part before
+/// `_` / `.` / `@`, if it is 2-3 ASCII letters (so `C.UTF-8` and `POSIX` give `None`).
+fn locale_language(value: &str) -> Option<String> {
+    let code = value.split(['_', '.', '@']).next()?;
+    (matches!(code.len(), 2 | 3)
+        && code.chars().all(|c| c.is_ascii_alphabetic())
+        && !code.eq_ignore_ascii_case("c"))
+    .then(|| code.to_ascii_lowercase())
+}
+
+/// UI language code for web translation targets.
 fn ui_language() -> String {
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
         .filter_map(|k| std::env::var(k).ok())
-        .find(|v| !v.is_empty() && v != "C" && v != "POSIX")
-        .and_then(|v| v.get(..2).map(str::to_ascii_lowercase))
+        .find(|v| !v.is_empty())
+        .and_then(|v| locale_language(&v))
         .unwrap_or_else(|| "en".into())
 }
 
@@ -129,8 +138,10 @@ fn ui_language() -> String {
 struct Ui {
     win: glib::WeakRef<adw::ApplicationWindow>,
     toasts: adw::ToastOverlay,
-    langs: Vec<String>,
+    langs: RefCell<Vec<String>>,
     lang: gtk::DropDown,
+    /// Set while the language list is replaced (that must not re-run OCR).
+    filling_langs: Cell<bool>,
     buffer: gtk::TextBuffer,
     spinner: gtk::Spinner,
     rerun: gtk::Button,
@@ -151,6 +162,7 @@ impl Ui {
     fn run(self: &Rc<Self>) {
         let lang = self
             .langs
+            .borrow()
             .get(self.lang.selected() as usize)
             .cloned()
             .unwrap_or_default();
@@ -227,19 +239,14 @@ pub fn open_ocr_window(app: &adw::Application, img: RgbaImage, lang: String) {
         .content(&view)
         .build();
 
-    let mut langs = available_languages();
     let lang = if lang.trim().is_empty() {
         "eng".to_string()
     } else {
         lang.trim().to_string()
     };
-    if !langs.contains(&lang) {
-        langs.insert(0, lang.clone());
-    }
-    let selected = langs.iter().position(|l| *l == lang).unwrap_or(0) as u32;
-    let lang_refs: Vec<&str> = langs.iter().map(String::as_str).collect();
-    let lang_dd = gtk::DropDown::from_strings(&lang_refs);
-    lang_dd.set_selected(selected);
+    // start with the requested language; the installed ones are listed in the background
+    let langs = vec![lang.clone()];
+    let lang_dd = gtk::DropDown::from_strings(&[lang.as_str()]);
     lang_dd.set_tooltip_text(Some("Recognition language"));
     let rerun = gtk::Button::builder()
         .icon_name("view-refresh-symbolic")
@@ -302,8 +309,9 @@ pub fn open_ocr_window(app: &adw::Application, img: RgbaImage, lang: String) {
     let ui = Rc::new(Ui {
         win: win.downgrade(),
         toasts: toasts.clone(),
-        langs,
+        langs: RefCell::new(langs),
         lang: lang_dd.clone(),
+        filling_langs: Cell::new(false),
         buffer,
         spinner,
         rerun: rerun.clone(),
@@ -320,9 +328,42 @@ pub fn open_ocr_window(app: &adw::Application, img: RgbaImage, lang: String) {
     });
     let w = weak.clone();
     lang_dd.connect_selected_notify(move |_| {
-        if let Some(ui) = w.upgrade() {
+        if let Some(ui) = w.upgrade()
+            && !ui.filling_langs.get()
+        {
             ui.run();
         }
+    });
+    // `tesseract --list-langs` can take a moment: run it off the main thread
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = tx.send_blocking(available_languages());
+    });
+    let w = weak.clone();
+    glib::spawn_future_local(async move {
+        let Ok(mut langs) = rx.recv().await else {
+            return;
+        };
+        let Some(ui) = w.upgrade() else { return };
+        let current = ui
+            .langs
+            .borrow()
+            .get(ui.lang.selected() as usize)
+            .cloned()
+            .unwrap_or_default();
+        if !langs.contains(&current) {
+            langs.insert(0, current.clone());
+        }
+        let Some(model) = ui.lang.model().and_downcast::<gtk::StringList>() else {
+            return;
+        };
+        ui.filling_langs.set(true);
+        let refs: Vec<&str> = langs.iter().map(String::as_str).collect();
+        model.splice(0, model.n_items(), &refs);
+        ui.lang
+            .set_selected(langs.iter().position(|l| *l == current).unwrap_or(0) as u32);
+        *ui.langs.borrow_mut() = langs;
+        ui.filling_langs.set(false);
     });
     let w = weak.clone();
     copy.connect_clicked(move |_| {
@@ -381,6 +422,20 @@ mod tests {
             parse_lang_list(out),
             vec!["deu".to_string(), "eng".to_string()]
         );
+    }
+
+    #[test]
+    fn locale_language_parsing() {
+        assert_eq!(locale_language("de_DE.UTF-8").as_deref(), Some("de"));
+        assert_eq!(locale_language("pt_BR").as_deref(), Some("pt"));
+        assert_eq!(locale_language("fil_PH.UTF-8").as_deref(), Some("fil"));
+        assert_eq!(locale_language("sr@latin").as_deref(), Some("sr"));
+        assert_eq!(locale_language("EN").as_deref(), Some("en"));
+        assert_eq!(locale_language("C.UTF-8"), None);
+        assert_eq!(locale_language("C"), None);
+        assert_eq!(locale_language("POSIX"), None);
+        assert_eq!(locale_language("x"), None);
+        assert_eq!(locale_language("12_34"), None);
     }
 
     #[test]

@@ -15,9 +15,9 @@ pub struct App {
     pub gtk: adw::Application,
     pub config: RefCell<Config>,
     pub tasks: RefCell<Vec<TaskRef>>,
-    task_listeners: RefCell<Vec<Box<dyn Fn(&TaskRef, bool)>>>,
-    history_listeners: RefCell<Vec<Box<dyn Fn()>>>,
-    config_listeners: RefCell<Vec<Box<dyn Fn()>>>,
+    task_listeners: RefCell<Vec<Box<dyn Fn(&TaskRef, bool) -> bool>>>,
+    history_listeners: RefCell<Vec<Box<dyn Fn() -> bool>>>,
+    config_listeners: RefCell<Vec<Box<dyn Fn() -> bool>>>,
     pub recording: RefCell<Option<Recording>>,
     pub auto_capture: RefCell<Option<glib::SourceId>>,
     next_id: Cell<u64>,
@@ -50,15 +50,12 @@ impl App {
             tasks.insert(0, t.clone());
             tasks.truncate(max);
         }
-        for l in self.task_listeners.borrow().iter() {
-            l(&t, true);
-        }
+        notify_listeners(&self.task_listeners, |l| l(&t, true));
     }
 
     pub fn task_changed(&self, t: &TaskRef) {
-        for l in self.task_listeners.borrow().iter() {
-            l(t, false);
-        }
+        notify_listeners(&self.task_listeners, |l| l(t, false));
+        // The tray only updates when the busy state actually flips (see TrayHandle::set_busy).
         if let Some(tray) = self.tray.borrow().as_ref() {
             let busy = self.tasks.borrow().iter().any(|t| {
                 matches!(
@@ -70,22 +67,23 @@ impl App {
         }
     }
 
-    /// `f(task, is_new)` is called for new and updated tasks.
-    pub fn on_task(&self, f: impl Fn(&TaskRef, bool) + 'static) {
+    /// `f(task, is_new)` is called for new and updated tasks. Listeners return `false` once
+    /// they are dead (e.g. their window is gone) and are then dropped.
+    pub fn on_task(&self, f: impl Fn(&TaskRef, bool) -> bool + 'static) {
         self.task_listeners.borrow_mut().push(Box::new(f));
     }
 
     pub fn history_changed(&self) {
-        for l in self.history_listeners.borrow().iter() {
-            l();
-        }
+        notify_listeners(&self.history_listeners, |l| l());
     }
 
-    pub fn on_history_changed(&self, f: impl Fn() + 'static) {
+    /// See [`App::on_task`]: return `false` to unregister.
+    pub fn on_history_changed(&self, f: impl Fn() -> bool + 'static) {
         self.history_listeners.borrow_mut().push(Box::new(f));
     }
 
-    pub fn on_config_changed(&self, f: impl Fn() + 'static) {
+    /// See [`App::on_task`]: return `false` to unregister.
+    pub fn on_config_changed(&self, f: impl Fn() -> bool + 'static) {
         self.config_listeners.borrow_mut().push(Box::new(f));
     }
 
@@ -101,21 +99,17 @@ impl App {
         if let Some(tray) = self.tray.borrow().as_ref() {
             tray.refresh(&self.config.borrow());
         }
-        for l in self.config_listeners.borrow().iter() {
-            l();
-        }
+        notify_listeners(&self.config_listeners, |l| l());
     }
 
-    /// Merge uploader settings changed by a worker (e.g. refreshed OAuth tokens).
-    pub fn merge_uploader_settings(&self, updated: UploadersConfig) {
-        let mut cfg = self.config.borrow_mut();
-        let mut changed = false;
-        for (k, v) in updated.services {
-            if cfg.uploaders.services.get(&k) != Some(&v) {
-                cfg.uploaders.services.insert(k, v);
-                changed = true;
-            }
+    /// Merge uploader settings changed by a worker (e.g. refreshed OAuth tokens). Only the keys
+    /// the worker actually changed are written, so edits made meanwhile are kept.
+    pub fn merge_uploader_settings(&self, changes: crate::config::uploaders::ServiceChanges) {
+        if changes.is_empty() {
+            return;
         }
+        let mut cfg = self.config.borrow_mut();
+        let changed = UploadersConfig::apply_changes(&mut cfg.uploaders, changes);
         if changed && let Err(e) = cfg.save_uploaders() {
             log::error!("Saving uploader settings failed: {e}");
         }
@@ -129,12 +123,23 @@ impl App {
         if let Some(tray) = self.tray.borrow().as_ref() {
             tray.set_recording(false);
         }
-        glib_spawn(async move {
+        self.spawn_held(async move {
             match rec.stop(abort).await {
                 Ok(Some(path)) => crate::task::process_recording(path, settings).await,
                 Ok(None) => {}
                 Err(e) => crate::notify::error("Screen recording failed", &format!("{e:#}")),
             }
+        });
+    }
+
+    /// Run a job future on the main loop, keeping the application alive until it finishes
+    /// (a cold-started `waylandshot region` would otherwise exit before the job runs when
+    /// "run in background" is off).
+    pub fn spawn_held<F: std::future::Future<Output = ()> + 'static>(&self, f: F) {
+        let guard = self.gtk.hold();
+        glib_spawn(async move {
+            f.await;
+            drop(guard);
         });
     }
 
@@ -170,13 +175,14 @@ impl App {
 
     pub fn run_job_with(&self, job: Job, hotkey: Option<&HotkeySetting>, args: Vec<String>) {
         let settings = self.config.borrow().task_settings_for(hotkey);
-        glib_spawn(crate::jobs::run(job, settings, args));
+        self.spawn_held(crate::jobs::run(job, settings, args));
     }
 
     pub fn quit(&self) {
-        if self.is_recording() {
-            self.stop_recording(true);
-        }
+        // Dropping the recording stops the recorder synchronously (SIGINT, then SIGKILL after
+        // a short timeout), so it never outlives the application.
+        let rec = self.recording.borrow_mut().take();
+        drop(rec);
         if let Some(t) = self.tray.borrow_mut().take() {
             t.shutdown();
         }
@@ -252,8 +258,11 @@ pub fn parse_command(args: &[String], cwd: Option<PathBuf>) -> Result<Command, S
                 let args = rest
                     .iter()
                     .map(|a| {
-                        if PathBuf::from(a).exists() || a.contains('/') {
-                            abs(a).to_string_lossy().into_owned()
+                        // Relative paths are relative to the caller's working directory,
+                        // not the running instance's.
+                        let p = abs(a);
+                        if p.exists() || a.contains('/') {
+                            p.to_string_lossy().into_owned()
                         } else {
                             a.clone()
                         }
@@ -291,7 +300,7 @@ fn handle_command(app: &App, cmd: Command) {
         }
         Command::Upload(files) => {
             let settings = app.config.borrow().app.default_task.clone();
-            glib_spawn(async move {
+            app.spawn_held(async move {
                 for f in files {
                     if f.is_dir() {
                         crate::task::upload_folder(f, settings.clone()).await;
@@ -303,11 +312,11 @@ fn handle_command(app: &App, cmd: Command) {
         }
         Command::UploadText(t) => {
             let settings = app.config.borrow().app.default_task.clone();
-            glib_spawn(crate::task::upload_text(t, settings));
+            app.spawn_held(crate::task::upload_text(t, settings));
         }
         Command::Shorten(u) => {
             let settings = app.config.borrow().app.default_task.clone();
-            glib_spawn(crate::task::shorten_url(u, settings));
+            app.spawn_held(crate::task::shorten_url(u, settings));
         }
         Command::Import(files) => {
             for f in files {
@@ -466,9 +475,43 @@ fn debug_snapshots(gtk_app: &adw::Application, dir: PathBuf) {
     });
 }
 
+/// Call every listener and drop the ones that report themselves dead (`false`). Listeners are
+/// only ever appended, so indices stay valid between the call and the clean-up.
+fn notify_listeners<F: ?Sized>(list: &RefCell<Vec<Box<F>>>, call: impl Fn(&F) -> bool) {
+    let dead: Vec<usize> = list
+        .borrow()
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !call(l))
+        .map(|(i, _)| i)
+        .collect();
+    if !dead.is_empty() {
+        let mut list = list.borrow_mut();
+        for i in dead.into_iter().rev() {
+            list.remove(i);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dead_listeners_are_dropped() {
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let list: RefCell<Vec<Box<dyn Fn() -> bool>>> = RefCell::new(Vec::new());
+        let c = calls.clone();
+        list.borrow_mut().push(Box::new(move || {
+            c.set(c.get() + 1);
+            true
+        }));
+        list.borrow_mut().push(Box::new(|| false));
+        notify_listeners(&list, |l| l());
+        assert_eq!(list.borrow().len(), 1);
+        notify_listeners(&list, |l| l());
+        assert_eq!(calls.get(), 2);
+    }
 
     fn args(a: &[&str]) -> Vec<String> {
         std::iter::once("waylandshot")
@@ -500,6 +543,36 @@ mod tests {
         assert_eq!(
             parse_command(&args(&["x.sxcu"]), Some(PathBuf::from("/d"))),
             Ok(Command::Import(vec![PathBuf::from("/d/x.sxcu")]))
+        );
+    }
+
+    #[test]
+    fn job_paths_resolve_against_caller_cwd() {
+        let dir = std::env::temp_dir().join(format!("ws-cwd-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("only-in-caller-cwd.png"), b"x").unwrap();
+        let parsed = parse_command(
+            &args(&[
+                "file-upload",
+                "only-in-caller-cwd.png",
+                "sub/x.png",
+                "plain",
+            ]),
+            Some(dir.clone()),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            parsed,
+            Ok(Command::Job(
+                Job::FileUpload,
+                vec![
+                    dir.join("only-in-caller-cwd.png")
+                        .to_string_lossy()
+                        .into_owned(),
+                    dir.join("sub/x.png").to_string_lossy().into_owned(),
+                    "plain".into(),
+                ]
+            ))
         );
     }
 }

@@ -1,7 +1,7 @@
 # Build tooling. `mise install` provides mbx (Mister Boxington), which caches and
 # shares compiled work across every checkout; plain `cargo` runs through it.
 [tools]
-mr-boxington = "latest"
+mr-boxington = "1.31.0"
 cargo-deny = "0.22.2"
 release-plz = "0.4.3"
 

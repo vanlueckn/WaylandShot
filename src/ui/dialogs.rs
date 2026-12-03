@@ -230,7 +230,8 @@ pub fn after_upload_window(app: &App, r: &UploadResult, file: Option<&Path>) {
     for (label, value) in entries.into_iter().filter(|(_, v)| !v.is_empty()) {
         let row = adw::ActionRow::builder()
             .title(label)
-            .subtitle(&value)
+            // Rows render markup; URLs and paths may contain `&` or `<`.
+            .subtitle(glib::markup_escape_text(&value).as_str())
             .subtitle_selectable(true)
             .build();
         let copy = gtk::Button::from_icon_name("edit-copy-symbolic");
@@ -244,7 +245,14 @@ pub fn after_upload_window(app: &App, r: &UploadResult, file: Option<&Path>) {
         open.add_css_class("flat");
         open.set_tooltip_text(Some("Open"));
         let v = value.clone();
-        open.connect_clicked(move |_| crate::notify::open_uri(&v));
+        let is_path = label == "File path";
+        open.connect_clicked(move |_| {
+            if is_path {
+                crate::notify::open_uri(&v);
+            } else {
+                crate::notify::open_url(&v);
+            }
+        });
         row.add_suffix(&copy);
         row.add_suffix(&open);
         group.add(&row);

@@ -11,18 +11,24 @@ use super::render;
 use super::shapes::Color;
 use super::window::{Editor, with};
 
-/// Output format chosen from the file extension; unknown/no extension → PNG (".png" appended).
+/// Output format chosen from the file extension; unsupported/no extension → PNG (".png" appended).
 pub fn output_path_and_format(path: &Path) -> (PathBuf, ImageFormat) {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    match ext.as_str() {
-        "png" => (path.to_path_buf(), ImageFormat::Png),
-        "jpg" | "jpeg" => (path.to_path_buf(), ImageFormat::Jpeg),
-        "webp" => (path.to_path_buf(), ImageFormat::WebP),
-        "bmp" => (path.to_path_buf(), ImageFormat::Bmp),
-        _ => {
+    let fmt = match ext.as_str() {
+        "png" => Some(ImageFormat::Png),
+        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
+        "webp" => Some(ImageFormat::WebP),
+        "bmp" => Some(ImageFormat::Bmp),
+        "gif" => Some(ImageFormat::Gif),
+        "tif" | "tiff" => Some(ImageFormat::Tiff),
+        _ => None,
+    };
+    match fmt {
+        Some(fmt) => (path.to_path_buf(), fmt),
+        None => {
             let mut p = path.as_os_str().to_owned();
             p.push(".png");
             (PathBuf::from(p), ImageFormat::Png)
@@ -30,16 +36,46 @@ pub fn output_path_and_format(path: &Path) -> (PathBuf, ImageFormat) {
     }
 }
 
+/// Composite onto white and drop alpha (for formats without, or with unreliable, transparency).
+fn flatten_on_white(img: &RgbaImage) -> image::RgbImage {
+    image::RgbImage::from_fn(img.width(), img.height(), |x, y| {
+        let [r, g, b, a] = img.get_pixel(x, y).0;
+        let a = a as u32;
+        let over = |c: u8| ((c as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+        image::Rgb([over(r), over(g), over(b)])
+    })
+}
+
+/// Write `data` to a temporary file next to `path`, then rename it into place, so a failed write
+/// never leaves a truncated file behind.
+pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let res = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
 pub fn write_image(img: RgbaImage, path: &Path) -> anyhow::Result<PathBuf> {
     let (path, fmt) = output_path_and_format(path);
-    let dynimg = DynamicImage::ImageRgba8(img);
-    match fmt {
-        // No alpha in JPEG.
-        ImageFormat::Jpeg => {
-            DynamicImage::ImageRgb8(dynimg.to_rgb8()).save_with_format(&path, fmt)?
-        }
-        _ => dynimg.save_with_format(&path, fmt)?,
-    }
+    let dynimg = match fmt {
+        ImageFormat::Jpeg | ImageFormat::Bmp => DynamicImage::ImageRgb8(flatten_on_white(&img)),
+        _ => DynamicImage::ImageRgba8(img),
+    };
+    let mut buf = std::io::Cursor::new(Vec::new());
+    dynimg.write_to(&mut buf, fmt)?;
+    write_atomic(&path, buf.get_ref())?;
     Ok(path)
 }
 
@@ -47,16 +83,42 @@ fn save_to(ed: &Rc<Editor>, path: &Path) {
     let img = ed.st.borrow().doc.export();
     match write_image(img, path) {
         Ok(p) => {
-            {
-                let mut st = ed.st.borrow_mut();
-                st.saved_rev = st.doc.rev;
-                st.file_path = Some(p.clone());
-            }
+            ed.st.borrow_mut().mark_saved(p.clone());
             ed.update_chrome();
             ed.toast(&format!("Saved {}", p.display()));
         }
         Err(e) => ed.toast(&format!("Could not save: {e}")),
     }
+}
+
+/// Save to a path picked in the file dialog. The dialog only confirmed overwriting `path`; if
+/// ".png" gets appended and that file exists, ask again before replacing it.
+fn save_chosen(ed: &Rc<Editor>, path: PathBuf) {
+    let (out, _) = output_path_and_format(&path);
+    if out == path || !out.exists() {
+        save_to(ed, &out);
+        return;
+    }
+    let name = out
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dialog = adw::AlertDialog::new(
+        Some("Replace file?"),
+        Some(&format!(
+            "The image is saved as PNG to \u{201c}{name}\u{201d}, which already exists."
+        )),
+    );
+    dialog.add_responses(&[("cancel", "Cancel"), ("replace", "Replace")]);
+    dialog.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    let w = Rc::downgrade(ed);
+    dialog.choose(Some(&ed.window), gio::Cancellable::NONE, move |r| {
+        if r == "replace" {
+            with(&w, |ed| save_to(ed, &out));
+        }
+    });
 }
 
 pub fn save(ed: &Rc<Editor>) {
@@ -70,12 +132,14 @@ pub fn save(ed: &Rc<Editor>) {
 pub fn save_as(ed: &Rc<Editor>) {
     let filters = gio::ListStore::new::<gtk::FileFilter>();
     let all = gtk::FileFilter::new();
-    all.set_name(Some("Images (PNG, JPEG, WebP, BMP)"));
+    all.set_name(Some("Images (PNG, JPEG, WebP, BMP, GIF, TIFF)"));
     for (name, mime, pats) in [
         ("PNG", "image/png", &["*.png"][..]),
         ("JPEG", "image/jpeg", &["*.jpg", "*.jpeg"][..]),
         ("WebP", "image/webp", &["*.webp"][..]),
         ("BMP", "image/bmp", &["*.bmp"][..]),
+        ("GIF", "image/gif", &["*.gif"][..]),
+        ("TIFF", "image/tiff", &["*.tif", "*.tiff"][..]),
     ] {
         all.add_mime_type(mime);
         let f = gtk::FileFilter::new();
@@ -119,7 +183,7 @@ pub fn save_as(ed: &Rc<Editor>) {
         if let Ok(file) = res
             && let Some(path) = file.path()
         {
-            with(&w, |ed| save_to(ed, &path));
+            with(&w, |ed| save_chosen(ed, path));
         }
     });
 }
@@ -289,8 +353,9 @@ pub fn resize_dialog(ed: &Rc<Editor>) {
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
-    let width = spin(1.0, 30000.0, w0);
-    let height = spin(1.0, 30000.0, h0);
+    let max = render::MAX_DIM as f64;
+    let width = spin(1.0, max, w0);
+    let height = spin(1.0, max, h0);
     let keep = gtk::Switch::builder()
         .active(true)
         .valign(gtk::Align::Center)
@@ -306,16 +371,23 @@ pub fn resize_dialog(ed: &Rc<Editor>) {
     }
     let guard = Rc::new(std::cell::Cell::new(false));
     {
-        let (h, k, g) = (height.clone(), keep.clone(), guard.clone());
+        // Weak references: the two spin buttons would otherwise keep each other alive.
+        let (h, k, g) = (height.downgrade(), keep.clone(), guard.clone());
         width.connect_value_changed(move |s| {
-            if k.is_active() && !g.replace(true) {
+            if let Some(h) = h.upgrade()
+                && k.is_active()
+                && !g.replace(true)
+            {
                 h.set_value((s.value() * h0 / w0).round().max(1.0));
                 g.set(false);
             }
         });
-        let (wd, k, g) = (width.clone(), keep.clone(), guard);
+        let (wd, k, g) = (width.downgrade(), keep.clone(), guard);
         height.connect_value_changed(move |s| {
-            if k.is_active() && !g.replace(true) {
+            if let Some(wd) = wd.upgrade()
+                && k.is_active()
+                && !g.replace(true)
+            {
                 wd.set_value((s.value() * w0 / h0).round().max(1.0));
                 g.set(false);
             }
@@ -336,6 +408,10 @@ pub fn resize_dialog(ed: &Rc<Editor>) {
             return;
         }
         with(&w, |ed| {
+            if !render::fits_surface(nw, nh) {
+                ed.toast(&format!("{nw} × {nh} is too large"));
+                return;
+            }
             ed.flatten("Resize", move |img| {
                 image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Lanczos3)
             })
@@ -364,6 +440,38 @@ mod tests {
             (p.to_str().unwrap(), f),
             ("/tmp/noext.png", ImageFormat::Png)
         );
+        // Supported formats keep the name instead of getting ".png" appended.
+        let (p, f) = output_path_and_format(Path::new("shot.tif"));
+        assert_eq!((p.to_str().unwrap(), f), ("shot.tif", ImageFormat::Tiff));
+        assert_eq!(
+            output_path_and_format(Path::new("a.gif")).1,
+            ImageFormat::Gif
+        );
+        let (p, f) = output_path_and_format(Path::new("x.pnm"));
+        assert_eq!((p.to_str().unwrap(), f), ("x.pnm.png", ImageFormat::Png));
+    }
+
+    #[test]
+    fn transparent_becomes_white_without_alpha() {
+        let mut img = RgbaImage::from_pixel(2, 1, image::Rgba([0, 0, 0, 0]));
+        img.put_pixel(1, 0, image::Rgba([0, 0, 0, 128]));
+        let rgb = flatten_on_white(&img);
+        assert_eq!(rgb.get_pixel(0, 0).0, [255, 255, 255]);
+        assert_eq!(rgb.get_pixel(1, 0).0, [127, 127, 127]);
+    }
+
+    #[test]
+    fn atomic_write_replaces_and_cleans_up() {
+        let dir = std::env::temp_dir().join(format!("ws-editor-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("f.bin");
+        std::fs::write(&p, b"old contents").unwrap();
+        write_atomic(&p, b"new").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // Writing into a missing directory fails without creating anything.
+        assert!(write_atomic(&dir.join("missing/f.bin"), b"x").is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -371,7 +479,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ws-editor-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let img = RgbaImage::from_pixel(4, 3, image::Rgba([10, 200, 30, 128]));
-        for ext in ["png", "jpg", "webp", "bmp"] {
+        for ext in ["png", "jpg", "webp", "bmp", "gif", "tif"] {
             let p = write_image(img.clone(), &dir.join(format!("t.{ext}"))).unwrap();
             let back = image::open(&p).unwrap();
             assert_eq!((back.width(), back.height()), (4, 3), "{ext}");

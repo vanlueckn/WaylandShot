@@ -9,7 +9,7 @@ use gtk::pango;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
-use super::render::{self, Bgra};
+use super::render;
 
 // ───────────────────────────── geometry ─────────────────────────────
 
@@ -542,16 +542,28 @@ impl ShapeKind {
     }
 }
 
-/// An image placed on the canvas, with its cairo pixels cached.
+/// An image placed on the canvas, kept as a ready-to-paint cairo surface.
 pub struct InsertedImage {
-    pub rgba: RgbaImage,
-    pub bgra: Bgra,
+    surface: ImageSurface,
 }
 
 impl InsertedImage {
-    pub fn new(rgba: RgbaImage) -> Rc<Self> {
-        let bgra = render::rgba_to_bgra(&rgba);
-        Rc::new(Self { rgba, bgra })
+    /// `None` if the image is empty or too large for a cairo surface.
+    pub fn new(rgba: RgbaImage) -> Option<Rc<Self>> {
+        if !render::fits_surface(rgba.width(), rgba.height()) {
+            return None;
+        }
+        let surface = render::rgba_to_bgra(&rgba).try_into_surface().ok()?;
+        Some(Rc::new(Self { surface }))
+    }
+
+    pub fn surface(&self) -> &ImageSurface {
+        &self.surface
+    }
+
+    /// Approximate memory held by the pixels.
+    pub fn byte_size(&self) -> usize {
+        self.surface.stride().max(0) as usize * self.surface.height().max(0) as usize
     }
 }
 
@@ -1135,13 +1147,13 @@ impl Shape {
                     && r.w > 0.0
                     && r.h > 0.0
                 {
-                    let surf = img.bgra.clone().into_surface();
+                    let surf = img.surface();
                     let _ = cr.save();
                     rounded_rect(cr, r, s.corner_radius);
                     cr.clip();
                     cr.translate(r.x, r.y);
                     cr.scale(r.w / surf.width() as f64, r.h / surf.height() as f64);
-                    let _ = cr.set_source_surface(&surf, 0.0, 0.0);
+                    let _ = cr.set_source_surface(surf, 0.0, 0.0);
                     cr.source().set_filter(cairo::Filter::Good);
                     let _ = cr.paint();
                     let _ = cr.restore();

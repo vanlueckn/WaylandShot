@@ -8,7 +8,7 @@ use crate::upload::{
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct SharedFolder;
 
@@ -22,19 +22,68 @@ fn expand_home(path: &str) -> PathBuf {
     }
 }
 
-/// Avoid overwriting: "name.png" → "name (1).png", ...
-fn unique_path(dir: &std::path::Path, name: &str) -> (PathBuf, String) {
-    let mut candidate = name.to_string();
+/// Candidate names that avoid overwriting: "name.png", "name (1).png", ...
+fn candidate_names(name: &str) -> impl Iterator<Item = String> + '_ {
     let (stem, ext) = match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
-        _ => (name.to_string(), String::new()),
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
     };
-    let mut i = 1;
-    while dir.join(&candidate).exists() {
-        candidate = format!("{stem} ({i}){ext}");
-        i += 1;
+    std::iter::once(name.to_string()).chain((1..).map(move |i| format!("{stem} ({i}){ext}")))
+}
+
+/// Rename `from` to `to` unless `to` exists, atomically (renameat2 RENAME_NOREPLACE).
+fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both paths are valid NUL-terminated strings that outlive the call.
+    let r = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
-    (dir.join(&candidate), candidate)
+}
+
+/// Move the finished temp file to the first free name in `dir`, claiming the name atomically
+/// so concurrent uploads never overwrite each other. Returns (final path, file name).
+fn claim_name(tmp: &Path, dir: &Path, name: &str) -> Result<(PathBuf, String)> {
+    for candidate in candidate_names(name).take(10_000) {
+        let path = dir.join(&candidate);
+        match rename_noreplace(tmp, &path) {
+            Ok(()) => return Ok((path, candidate)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            // Filesystem without RENAME_NOREPLACE (some network mounts): hard link (fails if
+            // the name exists), else fall back to check-then-rename.
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => {
+                match std::fs::hard_link(tmp, &path) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(tmp);
+                        return Ok((path, candidate));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(_) if !path.exists() => {
+                        std::fs::rename(tmp, &path)
+                            .with_context(|| format!("cannot write {}", path.display()))?;
+                        return Ok((path, candidate));
+                    }
+                    Err(_) => continue,
+                }
+            }
+            Err(e) => {
+                return Err(e).with_context(|| format!("cannot write {}", path.display()));
+            }
+        }
+    }
+    bail!("no free file name for {name} in {}", dir.display())
 }
 
 impl Service for SharedFolder {
@@ -77,11 +126,11 @@ impl Service for SharedFolder {
         }
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("cannot create {}", dir.display()))?;
-        let (path, name) = unique_path(&dir, &file_name(cfg, req));
+        let wanted = file_name(cfg, req);
         // Write to a temp file first so sync clients/web servers never see a partial file.
-        let tmp = dir.join(format!(".{name}.part"));
+        let tmp = dir.join(format!(".{wanted}.{:08x}.part", rand::random::<u32>()));
         {
-            let mut f = std::fs::File::create(&tmp)
+            let mut f = std::fs::File::create_new(&tmp)
                 .with_context(|| format!("cannot write {}", tmp.display()))?;
             let total = req.data.len() as u64;
             for (i, chunk) in req.data.chunks(256 * 1024).enumerate() {
@@ -95,7 +144,9 @@ impl Service for SharedFolder {
             }
             f.sync_all().ok();
         }
-        std::fs::rename(&tmp, &path).with_context(|| format!("cannot write {}", path.display()))?;
+        let (path, name) = claim_name(&tmp, &dir, &wanted).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
         let response = format!("Copied to {}", path.display());
         match home_url(&cfg.str("http_home"), &sub, cfg.bool("append_dir"), &name) {
             Some(url) => Ok(UploadResult {
@@ -114,5 +165,29 @@ impl Service for SharedFolder {
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claims_free_names_without_overwriting() {
+        let dir = std::env::temp_dir().join(format!("ws-local-test-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut names = Vec::new();
+        for i in 0..3 {
+            let tmp = dir.join(format!(".tmp{i}.part"));
+            std::fs::write(&tmp, format!("{i}")).unwrap();
+            let (path, name) = claim_name(&tmp, &dir, "shot.png").unwrap();
+            assert!(!tmp.exists());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{i}"));
+            names.push(name);
+        }
+        assert_eq!(names, ["shot.png", "shot (1).png", "shot (2).png"]);
+        let names: Vec<_> = candidate_names("noext").take(2).collect();
+        assert_eq!(names, ["noext", "noext (1)"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

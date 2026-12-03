@@ -100,11 +100,12 @@ fn upload(cfg: &Value, token: &str, req: &FileRequest, ctx: &UploadContext) -> R
         .context("no Location header for resumable upload")?
         .to_string();
     let mut offset = 0usize;
+    let mut stalled = 0;
     loop {
         check_cancel(ctx)?;
         let end = (offset + CHUNK).min(req.data.len());
         let chunk = &req.data[offset..end];
-        let (status, text, _) = send_raw(
+        let (status, text, headers) = send_raw(
             http::client()
                 .put(&session)
                 .header(
@@ -115,7 +116,16 @@ fn upload(cfg: &Value, token: &str, req: &FileRequest, ctx: &UploadContext) -> R
         )?;
         match status {
             200 | 201 => return parse_json(&text),
-            308 => offset = end,
+            // Resume from what the server actually persisted, which may be less than sent.
+            308 => {
+                let next = resume_offset(headers.get("range").and_then(|v| v.to_str().ok()))
+                    .min(req.data.len());
+                stalled = if next > offset { 0 } else { stalled + 1 };
+                if stalled >= 5 {
+                    bail!("Google Drive upload makes no progress");
+                }
+                offset = next;
+            }
             _ => bail!(
                 "Upload chunk failed: HTTP {status}: {}",
                 http::truncate(&text, 500)
@@ -125,6 +135,16 @@ fn upload(cfg: &Value, token: &str, req: &FileRequest, ctx: &UploadContext) -> R
             bail!("Google Drive did not finalize the upload");
         }
     }
+}
+
+/// Next byte to send after a 308 reply: the `Range: bytes=0-N` header names the bytes the
+/// server has received; without it nothing was received.
+fn resume_offset(range: Option<&str>) -> usize {
+    range
+        .and_then(|r| r.trim().strip_prefix("bytes="))
+        .and_then(|r| r.split_once('-'))
+        .and_then(|(_, last)| last.trim().parse::<usize>().ok())
+        .map_or(0, |last| last + 1)
 }
 
 impl Service for GoogleDrive {
@@ -228,5 +248,13 @@ mod tests {
             "--XX\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{\"name\":\"a.txt\"}\r\n--XX\r\nContent-Type: text/plain\r\n\r\nhi\r\n--XX--\r\n"
         );
         assert_eq!(CHUNK % (256 * 1024), 0);
+    }
+
+    #[test]
+    fn resume_offset_from_range_header() {
+        assert_eq!(resume_offset(Some("bytes=0-262143")), 262_144);
+        assert_eq!(resume_offset(Some(" bytes=0-0")), 1);
+        assert_eq!(resume_offset(None), 0);
+        assert_eq!(resume_offset(Some("garbage")), 0);
     }
 }
