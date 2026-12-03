@@ -1,4 +1,4 @@
-# RPM package for Fedora (COPR) and openSUSE (OBS). Builds offline from the release source
+# RPM package for openSUSE (Open Build Service). Builds offline from the release source
 # tarball and the vendored crates the release workflow attaches to every GitHub release.
 # Version and changelog are set by packaging/rpm/set-version.sh at release time.
 

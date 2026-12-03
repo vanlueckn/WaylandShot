@@ -8,6 +8,7 @@
   pkg-config,
   wrapGAppsHook4,
   aws-lc,
+  cacert,
   cairo,
   gdk-pixbuf,
   glib,
@@ -65,6 +66,9 @@ rustPlatform.buildRustPackage (finalAttrs: {
     pango
     zlib
   ];
+
+  # The HTTP client tests need CA certificates, which the build sandbox does not have.
+  nativeCheckInputs = [ cacert ];
 
   preCheck = ''
     export HOME=$(mktemp -d)
