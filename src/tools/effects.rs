@@ -24,6 +24,13 @@ impl EffectsPreset {
     pub fn is_empty(&self) -> bool {
         !self.effects.iter().any(|e| e.enabled)
     }
+
+    /// Clamp every effect's parameters (see [`Effect::sanitized`]).
+    pub fn sanitize(&mut self) {
+        for item in &mut self.effects {
+            item.effect = item.effect.sanitized();
+        }
+    }
 }
 
 /// One effect in a preset plus its enabled flag. Serialized flat:
@@ -423,22 +430,252 @@ impl Effect {
     }
 }
 
+// ───────────────────────────── limits ─────────────────────────────
+
+/// Largest image (in pixels) a single effect may produce: 2^28 px ≈ 1 GiB of RGBA.
+pub const MAX_PIXELS: u64 = 1 << 28;
+
+/// Accepted (min, max) for a numeric effect field. `float` tells f32 fields apart from
+/// integer fields with the same name (`radius` is a float for Blur, an integer for
+/// RoundedCorners). Shared by the editor's spin buttons and [`Effect::sanitized`].
+pub fn field_range(key: &str, float: bool) -> (f64, f64) {
+    match key {
+        "opacity" | "opacity_start" | "opacity_end" | "shadow_opacity" | "strength" => (0.0, 1.0),
+        "degrees" | "angle" => (-360.0, 360.0),
+        "amount" => (-100.0, 100.0),
+        "gamma" => (0.1, 5.0),
+        "percent" | "scale_percent" => (1.0, 1000.0),
+        "percentage" => (0.0, 100.0),
+        "font_size" => (4.0, 400.0),
+        "sigma" => (0.1, 20.0),
+        "radius" if float => (0.0, 100.0),
+        "radius" | "corner_radius" => (0.0, 2000.0),
+        "offset" => (0.0, 5000.0),
+        k if k.starts_with("offset") => (-5000.0, 5000.0),
+        // border / shadow / pixelate / outline thickness
+        "size" | "shadow_size" => (0.0, 500.0),
+        "depth" | "range" => (0.0, 1000.0),
+        "threshold" => (0.0, 255.0),
+        "padding" => (0.0, 2000.0),
+        "width" | "height" => (0.0, 32767.0),
+        _ => (0.0, 10000.0),
+    }
+}
+
+/// An effect would produce an image above [`MAX_PIXELS`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TooLarge {
+    pub effect: &'static str,
+    pub width: u64,
+    pub height: u64,
+}
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} would produce a {} × {} px image (limit {} megapixels)",
+            self.effect,
+            self.width,
+            self.height,
+            MAX_PIXELS / 1_000_000
+        )
+    }
+}
+
+impl std::error::Error for TooLarge {}
+
+/// Fails when a `width`×`height` image would exceed [`MAX_PIXELS`].
+pub fn check_pixel_budget(what: &'static str, width: u64, height: u64) -> Result<(), TooLarge> {
+    if width.saturating_mul(height) > MAX_PIXELS {
+        return Err(TooLarge {
+            effect: what,
+            width,
+            height,
+        });
+    }
+    Ok(())
+}
+
+impl Effect {
+    /// Copy with every numeric parameter clamped to [`field_range`] (non-finite floats are
+    /// replaced by the lower bound). Hand-edited presets can contain anything.
+    pub fn sanitized(&self) -> Effect {
+        let Ok(serde_json::Value::Object(mut map)) = serde_json::to_value(self) else {
+            return self.clone();
+        };
+        for (key, v) in map.iter_mut().filter(|(k, _)| *k != "type") {
+            match v {
+                serde_json::Value::Number(n) => {
+                    let (lo, hi) = field_range(key, n.is_f64());
+                    *v = if n.is_f64() {
+                        let f = n.as_f64().unwrap_or(lo);
+                        serde_json::json!(if f.is_finite() { f.clamp(lo, hi) } else { lo })
+                    } else if let Some(i) = n.as_i64() {
+                        serde_json::json!(i.clamp(lo as i64, hi as i64))
+                    } else {
+                        // u64 above i64::MAX
+                        serde_json::json!(hi as i64)
+                    };
+                }
+                // serde_json writes NaN / infinite floats as null
+                serde_json::Value::Null => *v = serde_json::json!(field_range(key, true).0),
+                _ => {}
+            }
+        }
+        serde_json::from_value(serde_json::Value::Object(map)).unwrap_or_else(|_| self.clone())
+    }
+
+    /// Size of the image this effect produces from a `w`×`h` input (u64, so absurd
+    /// parameters cannot overflow), including its largest intermediate buffer.
+    pub fn output_size(&self, (w, h): (u32, u32)) -> (u64, u64) {
+        use Effect::*;
+        let (w, h) = (w as u64, h as u64);
+        match self {
+            Border {
+                size,
+                inside: false,
+                ..
+            }
+            | Outline { size, .. } => (w + 2 * *size as u64, h + 2 * *size as u64),
+            Shadow {
+                size,
+                offset_x,
+                offset_y,
+                ..
+            } => {
+                let pad = 2 * *size as i64;
+                let span = |len: u64, off: i32| {
+                    let (len, off) = (len as i64, off as i64);
+                    (len.max(off + len + pad) - 0.min(off - pad)) as u64
+                };
+                (span(w, *offset_x), span(h, *offset_y))
+            }
+            Reflection {
+                percentage, offset, ..
+            } => (
+                w,
+                h + *offset as u64 + h * (*percentage).min(100) as u64 / 100,
+            ),
+            Scale { percent } => {
+                let f = (*percent as f64 / 100.0).max(0.001);
+                (
+                    ((w as f64 * f).round() as u64).max(1),
+                    ((h as f64 * f).round() as u64).max(1),
+                )
+            }
+            Resize {
+                width,
+                height,
+                keep_aspect,
+                only_shrink,
+            } => {
+                let (nw, nh) = resize_dims(
+                    (w as u32, h as u32),
+                    *width,
+                    *height,
+                    *keep_aspect,
+                    *only_shrink,
+                );
+                (nw as u64, nh as u64)
+            }
+            Canvas {
+                left,
+                top,
+                right,
+                bottom,
+                ..
+            } => (
+                w + *left as u64 + *right as u64,
+                h + *top as u64 + *bottom as u64,
+            ),
+            Rotate {
+                degrees,
+                expand: true,
+                ..
+            } => {
+                // same cases and math as `rotate`
+                let d = degrees.rem_euclid(360.0);
+                let near = |a: f32| (d - a).abs() < 1e-3;
+                if near(90.0) || near(270.0) {
+                    return (h, w);
+                }
+                if near(0.0) || near(180.0) {
+                    return (w, h);
+                }
+                let (s, c) = d.to_radians().sin_cos();
+                let (fw, fh) = (w as f32, h as f32);
+                (
+                    (fw * c.abs() + fh * s.abs()).ceil() as u64,
+                    (fw * s.abs() + fh * c.abs()).ceil() as u64,
+                )
+            }
+            Beautify {
+                padding,
+                shadow_size,
+                ..
+            } => {
+                let grow = 2 * (*padding as u64).max(2 * *shadow_size as u64);
+                (w + grow, h + grow)
+            }
+            _ => (w, h),
+        }
+    }
+}
+
 // ───────────────────────────── applying ─────────────────────────────
 
-/// Apply every enabled effect of `preset` in order.
+/// Apply every enabled effect of `preset` in order. Parameters are clamped; when an effect
+/// would exceed [`MAX_PIXELS`] the input is returned unchanged (see [`try_apply`]).
 pub fn apply(img: &RgbaImage, preset: &EffectsPreset) -> RgbaImage {
+    match try_apply(img, preset) {
+        Ok(out) => out,
+        Err(e) => {
+            log::warn!("image effects skipped: {e}");
+            img.clone()
+        }
+    }
+}
+
+/// Apply every enabled effect of `preset`, failing instead of allocating huge images.
+pub fn try_apply(img: &RgbaImage, preset: &EffectsPreset) -> Result<RgbaImage, TooLarge> {
+    try_apply_cancellable(img, preset, &|| false).map(|o| o.unwrap_or_else(|| img.clone()))
+}
+
+/// Like [`try_apply`], but checks `cancelled` between effects and returns `Ok(None)` once
+/// it reports true (drops stale preview renders early).
+pub fn try_apply_cancellable(
+    img: &RgbaImage,
+    preset: &EffectsPreset,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<RgbaImage>, TooLarge> {
     let mut out = img.clone();
     for item in preset.effects.iter().filter(|e| e.enabled) {
-        out = apply_effect(&out, &item.effect);
+        if cancelled() {
+            return Ok(None);
+        }
+        out = try_apply_effect(&out, &item.effect)?;
         if out.width() == 0 || out.height() == 0 {
             out = RgbaImage::new(1, 1);
         }
     }
-    out
+    Ok(Some(out))
 }
 
-/// Apply a single effect.
+/// Apply a single effect with clamped parameters, refusing outputs above [`MAX_PIXELS`].
+pub fn try_apply_effect(img: &RgbaImage, effect: &Effect) -> Result<RgbaImage, TooLarge> {
+    let effect = effect.sanitized();
+    let (width, height) = effect.output_size(img.dimensions());
+    check_pixel_budget(effect.name(), width, height)?;
+    Ok(apply_effect_raw(img, &effect))
+}
+
+/// Apply a single effect (parameters clamped, no size limit).
 pub fn apply_effect(img: &RgbaImage, effect: &Effect) -> RgbaImage {
+    apply_effect_raw(img, &effect.sanitized())
+}
+
+fn apply_effect_raw(img: &RgbaImage, effect: &Effect) -> RgbaImage {
     use Effect::*;
     let (w, h) = img.dimensions();
     match effect {
@@ -500,7 +737,11 @@ pub fn apply_effect(img: &RgbaImage, effect: &Effect) -> RgbaImage {
             bottom,
             color,
         } => {
-            let mut o = RgbaImage::from_pixel(w + left + right, h + top + bottom, Rgba(*color));
+            let mut o = RgbaImage::from_pixel(
+                w.saturating_add(*left).saturating_add(*right),
+                h.saturating_add(*top).saturating_add(*bottom),
+                Rgba(*color),
+            );
             blend_over(&mut o, img, *left as i64, *top as i64, 1.0);
             o
         }
@@ -512,8 +753,8 @@ pub fn apply_effect(img: &RgbaImage, effect: &Effect) -> RgbaImage {
         } => {
             let x = (*left).min(w.saturating_sub(1));
             let y = (*top).min(h.saturating_sub(1));
-            let cw = w.saturating_sub(left + right).max(1);
-            let ch = h.saturating_sub(top + bottom).max(1);
+            let cw = w.saturating_sub(left.saturating_add(*right)).max(1);
+            let ch = h.saturating_sub(top.saturating_add(*bottom)).max(1);
             image::imageops::crop_imm(img, x, y, cw.min(w - x), ch.min(h - y)).to_image()
         }
         Rotate {
@@ -634,6 +875,9 @@ pub fn apply_effect(img: &RgbaImage, effect: &Effect) -> RgbaImage {
                     let f = scale_percent / 100.0;
                     let nw = ((wm.width() as f32 * f) as u32).max(1);
                     let nh = ((wm.height() as f32 * f) as u32).max(1);
+                    if nw as u64 * nh as u64 > MAX_PIXELS {
+                        return o;
+                    }
                     wm = resize(&wm, nw, nh);
                 }
                 let (x, y) = position.place((w, h), wm.dimensions(), *offset_x, *offset_y);
@@ -663,8 +907,8 @@ pub fn apply_effect(img: &RgbaImage, effect: &Effect) -> RgbaImage {
         } => {
             let p = *padding;
             let mut o = fill(
-                w + 2 * p,
-                h + 2 * p,
+                w.saturating_add(p.saturating_mul(2)),
+                h.saturating_add(p.saturating_mul(2)),
                 *color,
                 gradient.then_some(*color2),
                 *angle,
@@ -805,7 +1049,11 @@ fn border(img: &RgbaImage, color: Color, size: u32, inside: bool, dashed: bool) 
     let mut o = if inside {
         img.clone()
     } else {
-        let mut o = RgbaImage::new(img.width() + 2 * size, img.height() + 2 * size);
+        let grow = size.saturating_mul(2);
+        let mut o = RgbaImage::new(
+            img.width().saturating_add(grow),
+            img.height().saturating_add(grow),
+        );
         blend_over(&mut o, img, size as i64, size as i64, 1.0);
         o
     };
@@ -946,16 +1194,19 @@ pub fn blur(img: &RgbaImage, radius: f32) -> RgbaImage {
 
 /// Soft shadow of `img`'s alpha shape, `2*size` padded on every side.
 fn shadow_layer(img: &RgbaImage, color: Color, opacity: f32, size: u32) -> RgbaImage {
-    let pad = size * 2;
-    let (w, h) = (img.width() + 2 * pad, img.height() + 2 * pad);
-    let mut a = vec![0f32; (w * h) as usize];
+    let pad = size.saturating_mul(2);
+    let (w, h) = (
+        img.width().saturating_add(pad.saturating_mul(2)),
+        img.height().saturating_add(pad.saturating_mul(2)),
+    );
+    let mut a = vec![0f32; w as usize * h as usize];
     for (x, y, p) in img.enumerate_pixels() {
-        a[((y + pad) * w + x + pad) as usize] = p[3] as f32;
+        a[(y + pad) as usize * w as usize + (x + pad) as usize] = p[3] as f32;
     }
     box_blur_channel(&mut a, w as usize, h as usize, (size as usize / 2).max(1));
     let alpha = color[3] as f32 / 255.0 * opacity.clamp(0.0, 1.0);
     RgbaImage::from_fn(w, h, |x, y| {
-        let v = a[(y * w + x) as usize] * alpha;
+        let v = a[y as usize * w as usize + x as usize] * alpha;
         Rgba([
             color[0],
             color[1],
@@ -967,7 +1218,7 @@ fn shadow_layer(img: &RgbaImage, color: Color, opacity: f32, size: u32) -> RgbaI
 
 fn shadow(img: &RgbaImage, color: Color, opacity: f32, size: u32, ox: i32, oy: i32) -> RgbaImage {
     let sh = shadow_layer(img, color, opacity, size);
-    let pad = (size * 2) as i64;
+    let pad = size as i64 * 2;
     let (w, h) = (img.width() as i64, img.height() as i64);
     // bounds of image [0,w) and shadow [ox-pad, ox+w+pad)
     let min_x = 0.min(ox as i64 - pad);
@@ -1050,7 +1301,7 @@ fn reflection(img: &RgbaImage, percentage: u32, start: f32, end: f32, offset: u3
     if rh == 0 {
         return img.clone();
     }
-    let mut o = RgbaImage::new(w, h + offset + rh);
+    let mut o = RgbaImage::new(w, h.saturating_add(offset).saturating_add(rh));
     blend_over(&mut o, img, 0, 0, 1.0);
     for y in 0..rh {
         let t = y as f32 / rh as f32;
@@ -1182,22 +1433,45 @@ fn pixelate(img: &RgbaImage, size: u32) -> RgbaImage {
     o
 }
 
-/// 1-D running max (dilation) along rows then columns.
-fn dilate(a: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
-    let mut tmp = vec![0u8; a.len()];
-    for y in 0..h {
-        for x in 0..w {
-            let lo = x.saturating_sub(r);
-            let hi = (x + r).min(w - 1);
-            tmp[y * w + x] = *a[y * w + lo..=y * w + hi].iter().max().unwrap();
+/// Max over the window `[i - r, i + r]` for every `i` (values outside count as 0), in
+/// O(len) independent of `r` (van Herk / Gil-Werman).
+fn running_max(line: &[u8], r: usize, out: &mut [u8]) {
+    let n = line.len();
+    let k = 2 * r + 1;
+    let len = (n + 2 * r).div_ceil(k) * k;
+    let mut fwd = vec![0u8; len];
+    fwd[r..r + n].copy_from_slice(line);
+    let mut bwd = fwd.clone();
+    for i in 1..len {
+        if i % k != 0 {
+            fwd[i] = fwd[i].max(fwd[i - 1]);
         }
     }
+    for i in (0..len - 1).rev() {
+        if (i + 1) % k != 0 {
+            bwd[i] = bwd[i].max(bwd[i + 1]);
+        }
+    }
+    for (i, o) in out.iter_mut().enumerate().take(n) {
+        *o = bwd[i].max(fwd[i + 2 * r]);
+    }
+}
+
+/// Square dilation with radius `r`: running max along rows, then columns.
+fn dilate(a: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
+    let mut tmp = vec![0u8; a.len()];
+    for (src, dst) in a.chunks_exact(w).zip(tmp.chunks_exact_mut(w)) {
+        running_max(src, r, dst);
+    }
     let mut out = vec![0u8; a.len()];
+    let (mut col, mut res) = (vec![0u8; h], vec![0u8; h]);
     for x in 0..w {
-        for y in 0..h {
-            let lo = y.saturating_sub(r);
-            let hi = (y + r).min(h - 1);
-            out[y * w + x] = (lo..=hi).map(|yy| tmp[yy * w + x]).max().unwrap();
+        for (y, c) in col.iter_mut().enumerate() {
+            *c = tmp[y * w + x];
+        }
+        running_max(&col, r, &mut res);
+        for (y, v) in res.iter().enumerate() {
+            out[y * w + x] = *v;
         }
     }
     out
@@ -1207,14 +1481,18 @@ fn outline(img: &RgbaImage, color: Color, size: u32) -> RgbaImage {
     if size == 0 {
         return img.clone();
     }
-    let (w, h) = (img.width() + 2 * size, img.height() + 2 * size);
-    let mut a = vec![0u8; (w * h) as usize];
+    let grow = size.saturating_mul(2);
+    let (w, h) = (
+        img.width().saturating_add(grow),
+        img.height().saturating_add(grow),
+    );
+    let mut a = vec![0u8; w as usize * h as usize];
     for (x, y, p) in img.enumerate_pixels() {
-        a[((y + size) * w + x + size) as usize] = p[3];
+        a[(y + size) as usize * w as usize + (x + size) as usize] = p[3];
     }
     let d = dilate(&a, w as usize, h as usize, size as usize);
     let mut o = RgbaImage::from_fn(w, h, |x, y| {
-        let v = d[(y * w + x) as usize] as u32 * color[3] as u32 / 255;
+        let v = d[y as usize * w as usize + x as usize] as u32 * color[3] as u32 / 255;
         Rgba([color[0], color[1], color[2], v as u8])
     });
     blend_over(&mut o, img, size as i64, size as i64, 1.0);
@@ -1223,14 +1501,26 @@ fn outline(img: &RgbaImage, color: Color, size: u32) -> RgbaImage {
 
 // ───────────────────────────── cairo / pango helpers ─────────────────────────────
 
-/// Convert to a premultiplied ARGB32 cairo surface.
+/// Largest side length cairo image surfaces support.
+pub const MAX_SURFACE_SIDE: u32 = 32767;
+
+/// Convert to a premultiplied ARGB32 cairo surface. Panics when cairo cannot create it
+/// (sides above [`MAX_SURFACE_SIDE`]); prefer [`try_to_surface`] / [`to_surface_fitted`].
 pub fn to_surface(img: &RgbaImage) -> cairo::ImageSurface {
+    try_to_surface(img).expect("cairo surface")
+}
+
+/// Convert to a premultiplied ARGB32 cairo surface, `None` when cairo cannot create one of
+/// this size.
+pub fn try_to_surface(img: &RgbaImage) -> Option<cairo::ImageSurface> {
     let (w, h) = img.dimensions();
-    let mut s = cairo::ImageSurface::create(cairo::Format::ARgb32, w as i32, h as i32)
-        .expect("cairo surface");
+    if w > MAX_SURFACE_SIDE || h > MAX_SURFACE_SIDE {
+        return None;
+    }
+    let mut s = cairo::ImageSurface::create(cairo::Format::ARgb32, w as i32, h as i32).ok()?;
     let stride = s.stride() as usize;
     {
-        let mut data = s.data().expect("surface data");
+        let mut data = s.data().ok()?;
         for (x, y, p) in img.enumerate_pixels() {
             let a = p[3] as u32;
             let pm = |c: u8| (c as u32 * a + 127) / 255;
@@ -1239,7 +1529,39 @@ pub fn to_surface(img: &RgbaImage) -> cairo::ImageSurface {
             data[i..i + 4].copy_from_slice(&v.to_ne_bytes());
         }
     }
-    s
+    Some(s)
+}
+
+/// Surface for displaying `img`, downscaled when a side exceeds [`MAX_SURFACE_SIDE`].
+/// Returns the surface and its scale relative to the image (1.0 when not downscaled).
+pub fn to_surface_fitted(img: &RgbaImage) -> Option<(cairo::ImageSurface, f64)> {
+    match fit_for_surface(img) {
+        None => try_to_surface(img).map(|s| (s, 1.0)),
+        Some(small) => {
+            try_to_surface(&small).map(|s| (s, small.width() as f64 / img.width() as f64))
+        }
+    }
+}
+
+/// Downscaled copy of `img` when a side exceeds [`MAX_SURFACE_SIDE`], `None` when it fits.
+/// Thread-safe, so callers can do the slow part off the main thread.
+pub fn fit_for_surface(img: &RgbaImage) -> Option<RgbaImage> {
+    let (w, h) = img.dimensions();
+    let longest = w.max(h);
+    if longest <= MAX_SURFACE_SIDE {
+        return None;
+    }
+    let f = MAX_SURFACE_SIDE as f64 / longest as f64;
+    let (nw, nh) = (
+        ((w as f64 * f) as u32).clamp(1, MAX_SURFACE_SIDE),
+        ((h as f64 * f) as u32).clamp(1, MAX_SURFACE_SIDE),
+    );
+    Some(image::imageops::resize(
+        img,
+        nw,
+        nh,
+        image::imageops::FilterType::Triangle,
+    ))
 }
 
 /// Convert a premultiplied ARGB32 cairo surface back to straight RGBA.
@@ -1350,10 +1672,14 @@ pub fn presets_path() -> std::path::PathBuf {
 }
 
 pub fn load_presets() -> Vec<EffectsPreset> {
-    std::fs::read_to_string(presets_path())
+    let mut presets: Vec<EffectsPreset> = std::fs::read_to_string(presets_path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for p in &mut presets {
+        p.sanitize();
+    }
+    presets
 }
 
 pub fn save_presets(presets: &[EffectsPreset]) -> anyhow::Result<()> {
@@ -1375,12 +1701,14 @@ mod ui {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     struct Ui {
         img: Arc<RgbaImage>,
         preset: RefCell<EffectsPreset>,
         selected: Cell<Option<usize>>,
-        generation: Cell<u64>,
+        /// Bumped for every preview request; running renders stop once it moves on.
+        generation: Arc<AtomicU64>,
         pending: RefCell<Option<glib::SourceId>>,
         list: gtk::ListBox,
         props: gtk::Box,
@@ -1390,7 +1718,8 @@ mod ui {
         preset_model: gtk::StringList,
         preset_drop: gtk::DropDown,
         name_entry: gtk::Entry,
-        window: adw::ApplicationWindow,
+        apply_btn: gtk::Button,
+        window: glib::WeakRef<adw::ApplicationWindow>,
     }
 
     /// Open the effects editor. `on_done` receives the processed image and the edited preset,
@@ -1418,12 +1747,16 @@ mod ui {
             .width_chars(14)
             .build();
         name_entry.set_text(&preset.name);
+        let apply_btn = gtk::Button::builder()
+            .label("Apply")
+            .css_classes(["suggested-action"])
+            .build();
 
         let ui = Rc::new(Ui {
             img: Arc::new(img),
             preset: RefCell::new(preset),
             selected: Cell::new(None),
-            generation: Cell::new(0),
+            generation: Arc::new(AtomicU64::new(0)),
             pending: RefCell::new(None),
             list: gtk::ListBox::builder()
                 .selection_mode(gtk::SelectionMode::Single)
@@ -1443,7 +1776,8 @@ mod ui {
             preset_model,
             preset_drop,
             name_entry,
-            window: window.clone(),
+            apply_btn: apply_btn.clone(),
+            window: window.downgrade(),
         });
 
         let done = Rc::new(Cell::new(false));
@@ -1452,10 +1786,6 @@ mod ui {
         // header
         let header = adw::HeaderBar::new();
         let cancel = gtk::Button::with_label("Cancel");
-        let apply_btn = gtk::Button::builder()
-            .label("Apply")
-            .css_classes(["suggested-action"])
-            .build();
         header.pack_start(&cancel);
         header.pack_end(&apply_btn);
         let save_btn = gtk::Button::builder()
@@ -1723,27 +2053,66 @@ mod ui {
             }
         ));
 
-        // finish
+        // finish: cancel right away, apply on a worker thread (full-size images are slow)
         let finish = {
             let ui = Rc::downgrade(&ui);
             let done = done.clone();
             let on_done = on_done.clone();
             move |ok: bool| {
-                if done.replace(true) {
+                if done.get() {
                     return;
                 }
                 let Some(ui) = ui.upgrade() else { return };
-                if ok {
-                    let mut p = ui.preset.borrow().clone();
-                    let name = ui.name_entry.text().trim().to_string();
-                    if !name.is_empty() {
-                        p.name = name;
-                    }
-                    on_done(Some((apply(&ui.img, &p), p)));
-                } else {
+                if !ok {
+                    done.set(true);
                     on_done(None);
+                    if let Some(w) = ui.window.upgrade() {
+                        w.close();
+                    }
+                    return;
                 }
-                ui.window.close();
+                if !ui.apply_btn.is_sensitive() {
+                    return; // already applying
+                }
+                let mut p = ui.preset.borrow().clone();
+                let name = ui.name_entry.text().trim().to_string();
+                if !name.is_empty() {
+                    p.name = name;
+                }
+                ui.apply_btn.set_sensitive(false);
+                ui.status.set_text("Applying…");
+                let (tx, rx) = async_channel::bounded(1);
+                let img = ui.img.clone();
+                std::thread::spawn(move || {
+                    let res = try_apply(&img, &p).map(|out| (out, p));
+                    let _ = tx.send_blocking(res);
+                });
+                let w = Rc::downgrade(&ui);
+                let done = done.clone();
+                let on_done = on_done.clone();
+                glib::spawn_future_local(async move {
+                    let Ok(res) = rx.recv().await else { return };
+                    // closed / cancelled meanwhile
+                    if done.get() {
+                        return;
+                    }
+                    let ui = w.upgrade();
+                    match res {
+                        Ok(out) => {
+                            done.set(true);
+                            on_done(Some(out));
+                            if let Some(win) = ui.and_then(|ui| ui.window.upgrade()) {
+                                win.close();
+                            }
+                        }
+                        Err(e) => {
+                            if let Some(ui) = ui {
+                                ui.apply_btn.set_sensitive(true);
+                                ui.status.set_text(&e.to_string());
+                            }
+                        }
+                    }
+                });
             }
         };
         let f1 = finish.clone();
@@ -1770,8 +2139,10 @@ mod ui {
         }
         rebuild_list(&ui);
         schedule_preview(&ui);
-        // keep the state alive as long as the window exists
+        // keep the state alive as long as the window exists (the state only holds a weak
+        // reference to the window, so this is not a cycle)
         window.connect_destroy(move |_| {
+            ui.generation.fetch_add(1, Ordering::Relaxed);
             let _ = &ui;
         });
         window.present();
@@ -1851,23 +2222,20 @@ mod ui {
             .unwrap_or_default()
     }
 
-    /// (min, max, step, digits) for a numeric field.
+    /// (min, max, step, digits) for a numeric field; the range matches what
+    /// [`Effect::sanitized`] accepts.
     fn hint(key: &str, float: bool) -> (f64, f64, f64, u32) {
-        match key {
+        let (min, max) = field_range(key, float);
+        let (step, digits) = match key {
             "opacity" | "opacity_start" | "opacity_end" | "shadow_opacity" | "strength" => {
-                (0.0, 1.0, 0.05, 2)
+                (0.05, 2)
             }
-            "degrees" | "angle" => (-360.0, 360.0, 1.0, 0),
-            "amount" => (-100.0, 100.0, 1.0, 0),
-            "gamma" => (0.1, 5.0, 0.05, 2),
-            "percent" | "scale_percent" => (1.0, 1000.0, 1.0, 0),
-            "percentage" => (0.0, 100.0, 1.0, 0),
-            "font_size" => (4.0, 400.0, 1.0, 0),
-            "sigma" => (0.1, 20.0, 0.1, 1),
-            "radius" if float => (0.0, 100.0, 0.5, 1),
-            k if k.starts_with("offset") => (-5000.0, 5000.0, 1.0, 0),
-            _ => (0.0, 10000.0, 1.0, 0),
-        }
+            "gamma" => (0.05, 2),
+            "sigma" => (0.1, 1),
+            "radius" if float => (0.5, 1),
+            _ => (1.0, 0),
+        };
+        (min, max, step, digits)
     }
 
     fn rebuild_props(ui: &Rc<Ui>) {
@@ -2026,7 +2394,8 @@ mod ui {
                             move |_| {
                                 let dlg =
                                     gtk::FileDialog::builder().title("Watermark image").build();
-                                dlg.open(Some(&ui.window), gtk::gio::Cancellable::NONE, move |r| {
+                                let parent = ui.window.upgrade();
+                                dlg.open(parent.as_ref(), gtk::gio::Cancellable::NONE, move |r| {
                                     if let Some(p) = r.ok().and_then(|f| f.path()) {
                                         entry.set_text(&p.to_string_lossy());
                                     }
@@ -2055,8 +2424,8 @@ mod ui {
         if let Some(id) = ui.pending.borrow_mut().take() {
             id.remove();
         }
-        let gen_ = ui.generation.get() + 1;
-        ui.generation.set(gen_);
+        // bumping the generation also stops a render that is still running
+        let gen_ = ui.generation.fetch_add(1, Ordering::Relaxed) + 1;
         let id = glib::timeout_add_local_once(
             std::time::Duration::from_millis(120),
             glib::clone!(
@@ -2066,11 +2435,17 @@ mod ui {
                     ui.pending.borrow_mut().take();
                     let img = ui.img.clone();
                     let preset = ui.preset.borrow().clone();
+                    let generation = ui.generation.clone();
                     let (tx, rx) = async_channel::bounded(1);
                     ui.status.set_text("Rendering…");
                     std::thread::spawn(move || {
                         let t = std::time::Instant::now();
-                        let out = apply(&img, &preset);
+                        let stale = || generation.load(Ordering::Relaxed) != gen_;
+                        let out = match try_apply_cancellable(&img, &preset, &stale) {
+                            Ok(Some(out)) => Ok(out),
+                            Ok(None) => return,
+                            Err(e) => Err(e),
+                        };
                         let _ = tx.send_blocking((out, t.elapsed()));
                     });
                     glib::spawn_future_local(glib::clone!(
@@ -2078,16 +2453,21 @@ mod ui {
                         ui,
                         async move {
                             if let Ok((out, took)) = rx.recv().await {
-                                if ui.generation.get() != gen_ {
+                                if ui.generation.load(Ordering::Relaxed) != gen_ {
                                     return;
                                 }
-                                ui.status.set_text(&format!(
-                                    "{} × {} px · rendered in {} ms",
-                                    out.width(),
-                                    out.height(),
-                                    took.as_millis()
-                                ));
-                                ui.picture.set_paintable(Some(&to_texture(&out)));
+                                match out {
+                                    Ok(out) => {
+                                        ui.status.set_text(&format!(
+                                            "{} × {} px · rendered in {} ms",
+                                            out.width(),
+                                            out.height(),
+                                            took.as_millis()
+                                        ));
+                                        ui.picture.set_paintable(Some(&to_texture(&out)));
+                                    }
+                                    Err(e) => ui.status.set_text(&e.to_string()),
+                                }
                             }
                         }
                     ));
@@ -2340,6 +2720,168 @@ mod tests {
             },
         );
         assert_eq!(o.get_pixel(1, 1).0, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn sanitize_clamps_parameters() {
+        // defaults are inside the ranges and survive unchanged
+        for e in Effect::all_defaults() {
+            assert_eq!(e.sanitized(), e, "{}", e.name());
+        }
+        let e = Effect::Canvas {
+            left: u32::MAX,
+            top: 7,
+            right: 20_000,
+            bottom: 0,
+            color: [0; 4],
+        };
+        assert_eq!(
+            e.sanitized(),
+            Effect::Canvas {
+                left: 10_000,
+                top: 7,
+                right: 10_000,
+                bottom: 0,
+                color: [0; 4],
+            }
+        );
+        assert_eq!(
+            Effect::Scale { percent: 1e9 }.sanitized(),
+            Effect::Scale { percent: 1000.0 }
+        );
+        assert_eq!(
+            Effect::Scale { percent: f32::NAN }.sanitized(),
+            Effect::Scale { percent: 1.0 }
+        );
+        assert_eq!(
+            Effect::Outline {
+                color: [1; 4],
+                size: 1_000_000
+            }
+            .sanitized(),
+            Effect::Outline {
+                color: [1; 4],
+                size: 500
+            }
+        );
+        let s = Effect::Shadow {
+            opacity: 7.0,
+            size: 9999,
+            offset_x: i32::MIN,
+            offset_y: 3,
+            color: [0; 4],
+        }
+        .sanitized();
+        assert_eq!(
+            s,
+            Effect::Shadow {
+                opacity: 1.0,
+                size: 500,
+                offset_x: -5000,
+                offset_y: 3,
+                color: [0; 4],
+            }
+        );
+        // hand-edited preset files are clamped on load
+        let mut p: EffectsPreset = serde_json::from_str(
+            r#"{"name":"x","effects":[{"type":"Reflection","percentage":4000000000,"opacity_start":0.5,"opacity_end":0.0,"offset":4000000000}]}"#,
+        )
+        .unwrap();
+        p.sanitize();
+        assert_eq!(
+            p.effects[0].effect,
+            Effect::Reflection {
+                percentage: 100,
+                opacity_start: 0.5,
+                opacity_end: 0.0,
+                offset: 5000,
+            }
+        );
+    }
+
+    #[test]
+    fn pixel_budget_and_overflow() {
+        let img = solid(4000, 4000, [0, 0, 0, 255]);
+        // 16 MP × 1000 % = 1.6 GP
+        let e = try_apply_effect(&img, &Effect::Scale { percent: 1000.0 }).unwrap_err();
+        assert_eq!(e.effect, "Scale");
+        assert!(e.to_string().contains("40000"));
+        // canvas padding that would overflow u32 is clamped, not panicking
+        let small = solid(2, 2, [0, 0, 0, 255]);
+        let c = Effect::Canvas {
+            left: u32::MAX,
+            top: 0,
+            right: u32::MAX,
+            bottom: 0,
+            color: [0; 4],
+        };
+        assert_eq!(
+            try_apply_effect(&small, &c).unwrap().dimensions(),
+            (20_002, 2)
+        );
+        let crop = Effect::Crop {
+            left: u32::MAX,
+            top: u32::MAX,
+            right: u32::MAX,
+            bottom: u32::MAX,
+        };
+        assert_eq!(apply_effect(&small, &crop).dimensions(), (1, 1));
+        // apply() keeps the input when the budget is exceeded
+        let p = preset(vec![Effect::Scale { percent: 1000.0 }]);
+        assert_eq!(apply(&img, &p).dimensions(), (4000, 4000));
+        assert!(try_apply(&img, &p).is_err());
+        // cancellation between effects
+        let p = preset(vec![Effect::Invert, Effect::Invert]);
+        assert_eq!(try_apply_cancellable(&small, &p, &|| true), Ok(None));
+    }
+
+    #[test]
+    fn output_size_matches_result() {
+        let img = solid(30, 20, [9, 9, 9, 255]);
+        for e in Effect::all_defaults() {
+            if matches!(e, Effect::Beautify { .. }) {
+                continue; // reports its larger shadow buffer
+            }
+            let (w, h) = e.output_size(img.dimensions());
+            let out = apply_effect(&img, &e);
+            assert_eq!(
+                (w, h),
+                (out.width() as u64, out.height() as u64),
+                "{}",
+                e.name()
+            );
+        }
+    }
+
+    #[test]
+    fn fast_dilate_matches_naive() {
+        let (w, h) = (23, 17);
+        let a: Vec<u8> = (0..w * h).map(|i| ((i * 7919) % 251) as u8).collect();
+        for r in [0, 1, 2, 5, 30] {
+            let fast = dilate(&a, w, h, r);
+            for y in 0..h {
+                for x in 0..w {
+                    let mut m = 0;
+                    for yy in y.saturating_sub(r)..=(y + r).min(h - 1) {
+                        for xx in x.saturating_sub(r)..=(x + r).min(w - 1) {
+                            m = m.max(a[yy * w + xx]);
+                        }
+                    }
+                    assert_eq!(fast[y * w + x], m, "r={r} x={x} y={y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn surfaces_for_oversized_images() {
+        let wide = RgbaImage::new(MAX_SURFACE_SIDE + 10, 2);
+        assert!(try_to_surface(&wide).is_none());
+        let (s, f) = to_surface_fitted(&wide).unwrap();
+        assert_eq!(s.width() as u32, MAX_SURFACE_SIDE);
+        assert!(f < 1.0);
+        let (s, f) = to_surface_fitted(&RgbaImage::new(3, 3)).unwrap();
+        assert_eq!((s.width(), f), (3, 1.0));
     }
 
     #[test]
