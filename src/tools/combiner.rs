@@ -2,14 +2,16 @@
 
 #![allow(dead_code)]
 
-use super::effects::{blend_over, resize, to_texture};
+use super::effects::{TooLarge, blend_over, check_pixel_budget, resize, to_texture};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use image::{Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::borrow::Borrow;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum Orientation {
@@ -53,43 +55,35 @@ impl Default for CombineOptions {
     }
 }
 
-/// Positions (x, y, w, h) of each image and the canvas size, given the input sizes.
-pub fn layout(
-    sizes: &[(u32, u32)],
-    opts: &CombineOptions,
-) -> (Vec<(u32, u32, u32, u32)>, (u32, u32)) {
+/// Like [`layout`], in u64 so huge inputs / auto-fill factors cannot overflow.
+fn layout64(sizes: &[(u32, u32)], opts: &CombineOptions) -> (Vec<[u64; 4]>, (u64, u64)) {
     let horizontal = opts.orientation == Orientation::Horizontal;
     // size of each image along the cross axis after auto-fill
     let cross_max = sizes
         .iter()
         .map(|&(w, h)| if horizontal { h } else { w })
         .max()
-        .unwrap_or(0);
-    let scaled: Vec<(u32, u32)> = sizes
+        .unwrap_or(0) as u64;
+    let scaled: Vec<(u64, u64)> = sizes
         .iter()
         .map(|&(w, h)| {
+            let (w, h) = (w as u64, h as u64);
             if !opts.auto_fill || w == 0 || h == 0 {
                 return (w, h);
             }
             if horizontal {
-                (
-                    ((w as u64 * cross_max as u64 + h as u64 / 2) / h as u64).max(1) as u32,
-                    cross_max,
-                )
+                (((w * cross_max + h / 2) / h).max(1), cross_max)
             } else {
-                (
-                    cross_max,
-                    ((h as u64 * cross_max as u64 + w as u64 / 2) / w as u64).max(1) as u32,
-                )
+                (cross_max, ((h * cross_max + w / 2) / w).max(1))
             }
         })
         .collect();
-    let p = opts.padding;
+    let p = opts.padding as u64;
     let mut pos = p;
     let mut rects = Vec::with_capacity(scaled.len());
     for (i, &(w, h)) in scaled.iter().enumerate() {
         if i > 0 {
-            pos += opts.spacing;
+            pos += opts.spacing as u64;
         }
         let (main, cross) = if horizontal { (w, h) } else { (h, w) };
         let off = match opts.alignment {
@@ -98,9 +92,9 @@ pub fn layout(
             Alignment::End => cross_max - cross,
         };
         rects.push(if horizontal {
-            (pos, p + off, w, h)
+            [pos, p + off, w, h]
         } else {
-            (p + off, pos, w, h)
+            [p + off, pos, w, h]
         });
         pos += main;
     }
@@ -113,28 +107,105 @@ pub fn layout(
     (rects, (size.0.max(1), size.1.max(1)))
 }
 
-/// Combine images into one.
+/// Positions (x, y, w, h) of each image and the canvas size, given the input sizes.
+/// Values that do not fit in u32 saturate; [`try_combine`] refuses such layouts.
+pub fn layout(
+    sizes: &[(u32, u32)],
+    opts: &CombineOptions,
+) -> (Vec<(u32, u32, u32, u32)>, (u32, u32)) {
+    let sat = |v: u64| v.min(u32::MAX as u64) as u32;
+    let (rects, (w, h)) = layout64(sizes, opts);
+    (
+        rects
+            .iter()
+            .map(|r| (sat(r[0]), sat(r[1]), sat(r[2]), sat(r[3])))
+            .collect(),
+        (sat(w), sat(h)),
+    )
+}
+
+/// Combine images into one. Returns a 1×1 image when the result would exceed the pixel
+/// budget (see [`try_combine`]).
 pub fn combine(imgs: &[RgbaImage], opts: &CombineOptions) -> RgbaImage {
-    let sizes: Vec<(u32, u32)> = imgs.iter().map(|i| i.dimensions()).collect();
+    try_combine(imgs, opts).unwrap_or_else(|_| RgbaImage::from_pixel(1, 1, Rgba(opts.background)))
+}
+
+/// Combine images into one, failing when the canvas would exceed
+/// [`super::effects::MAX_PIXELS`].
+pub fn try_combine<I: Borrow<RgbaImage>>(
+    imgs: &[I],
+    opts: &CombineOptions,
+) -> Result<RgbaImage, TooLarge> {
+    let sizes: Vec<(u32, u32)> = imgs.iter().map(|i| i.borrow().dimensions()).collect();
+    let (_, (w, h)) = layout64(&sizes, opts);
+    check_pixel_budget("Combined image", w, h)?;
     let (rects, (w, h)) = layout(&sizes, opts);
     let mut out = RgbaImage::from_pixel(w, h, Rgba(opts.background));
     for (img, &(x, y, rw, rh)) in imgs.iter().zip(&rects) {
+        let img = img.borrow();
         if (rw, rh) == img.dimensions() {
             blend_over(&mut out, img, x as i64, y as i64, 1.0);
         } else {
             blend_over(&mut out, &resize(img, rw, rh), x as i64, y as i64, 1.0);
         }
     }
-    out
+    Ok(out)
+}
+
+struct Entry {
+    path: PathBuf,
+    img: Arc<RgbaImage>,
+    /// 48 px list thumbnail, made once when the file is loaded.
+    thumb: gdk::Texture,
 }
 
 struct Ui {
-    window: adw::ApplicationWindow,
-    files: RefCell<Vec<(PathBuf, RgbaImage)>>,
+    /// Weak: the window keeps the state alive, not the other way round.
+    window: glib::WeakRef<adw::ApplicationWindow>,
+    files: RefCell<Vec<Entry>>,
     opts: RefCell<CombineOptions>,
     list: gtk::ListBox,
     picture: gtk::Picture,
     status: gtk::Label,
+    /// Bumped per preview request; results of older renders are dropped.
+    generation: Cell<u64>,
+    pending: RefCell<Option<glib::SourceId>>,
+}
+
+impl Ui {
+    fn close(&self) {
+        if let Some(w) = self.window.upgrade() {
+            w.close();
+        }
+    }
+
+    /// Inputs for a combine on a worker thread.
+    fn snapshot(&self) -> (Vec<Arc<RgbaImage>>, CombineOptions) {
+        (
+            self.files.borrow().iter().map(|e| e.img.clone()).collect(),
+            self.opts.borrow().clone(),
+        )
+    }
+}
+
+/// Run `work` on a worker thread and hand its result to `done` on the main thread, unless
+/// the window state is gone by then.
+fn in_background<T: Send + 'static>(
+    ui: &Rc<Ui>,
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(&Rc<Ui>, T) + 'static,
+) {
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = tx.send_blocking(work());
+    });
+    let w = Rc::downgrade(ui);
+    glib::spawn_future_local(async move {
+        let Ok(v) = rx.recv().await else { return };
+        if let Some(ui) = w.upgrade() {
+            done(&ui, v);
+        }
+    });
 }
 
 /// Open the combiner window with an initial list of files.
@@ -146,7 +217,7 @@ pub fn open_combiner(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
         .default_height(680)
         .build();
     let ui = Rc::new(Ui {
-        window: window.clone(),
+        window: window.downgrade(),
         files: RefCell::new(Vec::new()),
         opts: RefCell::new(CombineOptions::default()),
         list: gtk::ListBox::builder()
@@ -162,6 +233,8 @@ pub fn open_combiner(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
             .css_classes(["dim-label", "caption"])
             .xalign(0.0)
             .build(),
+        generation: Cell::new(0),
+        pending: RefCell::new(None),
     });
     add_files(&ui, files);
 
@@ -304,7 +377,7 @@ pub fn open_combiner(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
                 .filters(&filters)
                 .build();
             dlg.open_multiple(
-                Some(&ui.window),
+                ui.window.upgrade().as_ref(),
                 gio::Cancellable::NONE,
                 glib::clone!(
                     #[weak]
@@ -337,19 +410,31 @@ pub fn open_combiner(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
                 .initial_name("combined.png")
                 .build();
             dlg.save(
-                Some(&ui.window),
+                ui.window.upgrade().as_ref(),
                 gio::Cancellable::NONE,
                 glib::clone!(
                     #[weak]
                     ui,
                     move |r| {
-                        if let Some(path) = r.ok().and_then(|f| f.path()) {
-                            let img = result(&ui);
-                            match img.save(&path) {
-                                Ok(()) => ui.status.set_text(&format!("Saved {}", path.display())),
+                        let Some(path) = r.ok().and_then(|f| f.path()) else {
+                            return;
+                        };
+                        let (imgs, opts) = ui.snapshot();
+                        ui.status.set_text("Saving…");
+                        in_background(
+                            &ui,
+                            move || -> Result<PathBuf, String> {
+                                let img = try_combine(&imgs, &opts).map_err(|e| e.to_string())?;
+                                img.save(&path).map_err(|e| e.to_string())?;
+                                Ok(path)
+                            },
+                            |ui, res| match res {
+                                Ok(path) => {
+                                    ui.status.set_text(&format!("Saved {}", path.display()))
+                                }
                                 Err(e) => ui.status.set_text(&format!("Save failed: {e}")),
-                            }
-                        }
+                            },
+                        );
                     }
                 ),
             );
@@ -358,61 +443,96 @@ pub fn open_combiner(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
     process.connect_clicked(glib::clone!(
         #[weak]
         ui,
-        move |_| {
+        move |btn| {
             if ui.files.borrow().is_empty() {
                 return;
             }
-            let img = result(&ui);
-            super::host::with(|h| (h.process_image)(img));
-            ui.window.close();
+            let (imgs, opts) = ui.snapshot();
+            btn.set_sensitive(false);
+            ui.status.set_text("Combining…");
+            let btn = btn.downgrade();
+            in_background(
+                &ui,
+                move || try_combine(&imgs, &opts),
+                move |ui, res| {
+                    if let Some(b) = btn.upgrade() {
+                        b.set_sensitive(true);
+                    }
+                    match res {
+                        Ok(img) => {
+                            super::host::with(|h| (h.process_image)(img));
+                            ui.close();
+                        }
+                        Err(e) => ui.status.set_text(&e.to_string()),
+                    }
+                },
+            );
         }
     ));
 
     rebuild_list(&ui);
-    // keep the state alive as long as the window exists
+    // keep the state alive as long as the window exists (no cycle: weak window ref)
     window.connect_destroy(move |_| {
         let _ = &ui;
     });
     window.present();
 }
 
-fn result(ui: &Ui) -> RgbaImage {
-    let imgs: Vec<RgbaImage> = ui.files.borrow().iter().map(|(_, i)| i.clone()).collect();
-    combine(&imgs, &ui.opts.borrow())
-}
-
+/// Decode `paths` on a worker thread and append them to the list.
 fn add_files(ui: &Rc<Ui>, paths: Vec<PathBuf>) {
-    let mut errors = Vec::new();
-    for p in paths {
-        match image::open(&p) {
-            Ok(i) => ui.files.borrow_mut().push((p, i.to_rgba8())),
-            Err(e) => errors.push(format!("{}: {e}", p.display())),
-        }
+    if paths.is_empty() {
+        return;
     }
-    rebuild_list(ui);
-    if !errors.is_empty() {
-        ui.status.set_text(&errors.join("; "));
-    }
+    ui.status.set_text("Loading images…");
+    in_background(
+        ui,
+        move || {
+            paths
+                .into_iter()
+                .map(|p| match image::open(&p) {
+                    Ok(i) => {
+                        let img = i.to_rgba8();
+                        let thumb = super::thumbnailer::thumbnail(&img, 48, 48);
+                        Ok((p, img, thumb))
+                    }
+                    Err(e) => Err(format!("{}: {e}", p.display())),
+                })
+                .collect::<Vec<_>>()
+        },
+        |ui, results| {
+            let mut errors = Vec::new();
+            for r in results {
+                match r {
+                    Ok((path, img, thumb)) => ui.files.borrow_mut().push(Entry {
+                        path,
+                        img: Arc::new(img),
+                        thumb: to_texture(&thumb),
+                    }),
+                    Err(e) => errors.push(e),
+                }
+            }
+            rebuild_list(ui);
+            if !errors.is_empty() {
+                ui.status.set_text(&errors.join("; "));
+            }
+        },
+    );
 }
 
 fn rebuild_list(ui: &Rc<Ui>) {
     ui.list.remove_all();
     let n = ui.files.borrow().len();
-    for (i, (path, img)) in ui.files.borrow().iter().enumerate() {
+    for (i, entry) in ui.files.borrow().iter().enumerate() {
         let row = adw::ActionRow::builder()
             .title(glib::markup_escape_text(
-                &path.file_name().unwrap_or_default().to_string_lossy(),
+                &entry.path.file_name().unwrap_or_default().to_string_lossy(),
             ))
-            .subtitle(format!("{} × {}", img.width(), img.height()))
+            .subtitle(format!("{} × {}", entry.img.width(), entry.img.height()))
             .build();
-        let thumb =
-            gtk::Picture::for_paintable(&to_texture(&super::thumbnailer::thumbnail(img, 48, 48)));
+        let thumb = gtk::Picture::for_paintable(&entry.thumb);
         thumb.set_size_request(48, 48);
         row.add_prefix(&thumb);
-        let mk = |icon: &str,
-                  tip: &str,
-                  sensitive: bool,
-                  f: Box<dyn Fn(&mut Vec<(PathBuf, RgbaImage)>)>| {
+        let mk = |icon: &str, tip: &str, sensitive: bool, f: Box<dyn Fn(&mut Vec<Entry>)>| {
             let b = gtk::Button::builder()
                 .icon_name(icon)
                 .tooltip_text(tip)
@@ -496,19 +616,48 @@ fn rebuild_list(ui: &Rc<Ui>) {
     update_preview(ui);
 }
 
+/// Re-render the preview on a worker thread (debounced; stale results are dropped).
 fn update_preview(ui: &Rc<Ui>) {
+    if let Some(id) = ui.pending.borrow_mut().take() {
+        id.remove();
+    }
+    let generation = ui.generation.get() + 1;
+    ui.generation.set(generation);
     if ui.files.borrow().is_empty() {
         ui.picture.set_paintable(None::<&gdk::Paintable>);
         return;
     }
-    let img = result(ui);
-    ui.status.set_text(&format!(
-        "{} images · result {} × {} px",
-        ui.files.borrow().len(),
-        img.width(),
-        img.height()
-    ));
-    ui.picture.set_paintable(Some(&to_texture(&img)));
+    let w = Rc::downgrade(ui);
+    let id = glib::timeout_add_local_once(std::time::Duration::from_millis(80), move || {
+        let Some(ui) = w.upgrade() else { return };
+        ui.pending.borrow_mut().take();
+        let (imgs, opts) = ui.snapshot();
+        let n = imgs.len();
+        in_background(
+            &ui,
+            move || try_combine(&imgs, &opts),
+            move |ui, res| {
+                if ui.generation.get() != generation {
+                    return;
+                }
+                match res {
+                    Ok(img) => {
+                        ui.status.set_text(&format!(
+                            "{n} images · result {} × {} px",
+                            img.width(),
+                            img.height()
+                        ));
+                        ui.picture.set_paintable(Some(&to_texture(&img)));
+                    }
+                    Err(e) => {
+                        ui.status.set_text(&e.to_string());
+                        ui.picture.set_paintable(None::<&gdk::Paintable>);
+                    }
+                }
+            },
+        );
+    });
+    *ui.pending.borrow_mut() = Some(id);
 }
 
 #[cfg(test)]
@@ -549,6 +698,21 @@ mod tests {
         let (rects, size) = layout(&[(10, 20), (30, 10)], &opts);
         assert_eq!(rects[1], (10, 0, 60, 20));
         assert_eq!(size, (70, 20));
+    }
+
+    #[test]
+    fn huge_auto_fill_is_refused() {
+        let opts = CombineOptions {
+            auto_fill: true,
+            ..Default::default()
+        };
+        // a 1 px wide strip forces the 1×1 image to 100000×100000
+        let imgs = [RgbaImage::new(1, 1), RgbaImage::new(1, 100_000)];
+        assert!(try_combine(&imgs, &opts).is_err());
+        assert_eq!(combine(&imgs, &opts).dimensions(), (1, 1));
+        // layout saturates instead of overflowing
+        let (_, size) = layout(&[(u32::MAX, 1), (u32::MAX, 1)], &CombineOptions::default());
+        assert_eq!(size.0, u32::MAX);
     }
 
     #[test]
