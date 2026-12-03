@@ -6,8 +6,9 @@ use crate::task::{TaskRef, TaskStatus};
 use crate::upload::Category;
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 struct Card {
@@ -16,6 +17,41 @@ struct Card {
     title: gtk::Label,
     subtitle: gtk::Label,
     progress: gtk::ProgressBar,
+    /// What the picture currently shows, so progress updates do not rebuild the texture.
+    shown: Cell<Option<ThumbKey>>,
+}
+
+/// Identifies the card picture's content: a category icon or a particular thumbnail image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ThumbKey {
+    Icon(&'static str),
+    Image {
+        ptr: usize,
+        width: u32,
+        height: u32,
+        sample: u64,
+    },
+}
+
+fn thumb_key(t: &crate::task::TaskInfo) -> ThumbKey {
+    match &t.thumbnail {
+        Some(img) => {
+            // Cheap fingerprint: buffer address, size and a strided sample of the pixels.
+            let raw = img.as_raw();
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            let step = (raw.len() / 64).max(1);
+            for b in raw.iter().step_by(step) {
+                std::hash::Hash::hash(b, &mut h);
+            }
+            ThumbKey::Image {
+                ptr: raw.as_ptr() as usize,
+                width: img.width(),
+                height: img.height(),
+                sample: std::hash::Hasher::finish(&h),
+            }
+        }
+        None => ThumbKey::Icon(crate::ui::dialogs::category_icon(t.kind)),
+    }
 }
 
 /// Popover with a vertical list of entries, rebuilt each time it opens (to reflect state).
@@ -129,6 +165,7 @@ fn destinations_menu(p: &gtk::Popover) -> gtk::Widget {
         };
         let names: Vec<&str> = list.iter().map(|(_, n)| n.as_str()).collect();
         let dd = gtk::DropDown::from_strings(&names);
+        dd.set_expression(Some(crate::ui::string_expression()));
         dd.set_enable_search(true);
         if let Some(i) = list.iter().position(|(id, _)| *id == current) {
             dd.set_selected(i as u32);
@@ -360,8 +397,9 @@ fn status_text(t: &crate::task::TaskInfo) -> String {
 
 fn update_card(card: &Card, t: &crate::task::TaskInfo) {
     card.title.set_text(&t.name);
-    card.subtitle.set_text(&status_text(t));
-    card.subtitle.set_tooltip_text(Some(&status_text(t)));
+    let status = status_text(t);
+    card.subtitle.set_text(&status);
+    card.subtitle.set_tooltip_text(Some(&status));
     card.subtitle.remove_css_class("task-status-error");
     card.subtitle.remove_css_class("task-status-done");
     match t.status {
@@ -374,22 +412,96 @@ fn update_card(card: &Card, t: &crate::task::TaskInfo) {
         TaskStatus::Uploading | TaskStatus::Working
     ));
     card.progress.set_fraction(t.progress);
-    if let Some(th) = &t.thumbnail {
-        card.picture
-            .set_paintable(Some(&crate::imgutil::to_texture(th)));
-    } else {
-        let icon = crate::ui::dialogs::category_icon(t.kind);
-        let theme = gtk::IconTheme::for_display(&gdk::Display::default().unwrap());
-        let paintable = theme.lookup_icon(
-            icon,
-            &[],
-            64,
-            1,
-            gtk::TextDirection::None,
-            gtk::IconLookupFlags::empty(),
-        );
-        card.picture.set_paintable(Some(&paintable));
+    let key = thumb_key(t);
+    if card.shown.get() == Some(key) {
+        return;
     }
+    card.shown.set(Some(key));
+    match (&t.thumbnail, key) {
+        (Some(th), _) => card
+            .picture
+            .set_paintable(Some(&crate::imgutil::to_texture(th))),
+        (None, ThumbKey::Icon(icon)) => {
+            let Some(display) = gdk::Display::default() else {
+                return;
+            };
+            let paintable = gtk::IconTheme::for_display(&display).lookup_icon(
+                icon,
+                &[],
+                64,
+                1,
+                gtk::TextDirection::None,
+                gtk::IconLookupFlags::empty(),
+            );
+            card.picture.set_paintable(Some(&paintable));
+        }
+        (None, ThumbKey::Image { .. }) => {}
+    }
+}
+
+/// Show a toast in the main window that contains `w`.
+fn toast_near(w: &gtk::Widget, msg: &str) {
+    if let Some(overlay) = w
+        .ancestor(adw::ToastOverlay::static_type())
+        .and_downcast::<adw::ToastOverlay>()
+    {
+        overlay.add_toast(
+            adw::Toast::builder()
+                .title(glib::markup_escape_text(msg).as_str())
+                .timeout(5)
+                .build(),
+        );
+    }
+}
+
+/// Ask before deleting a task's file; afterwards the card no longer offers the file.
+fn confirm_delete_file(task: &TaskRef, file: PathBuf, anchor: &gtk::Widget) {
+    let dialog = adw::AlertDialog::new(
+        Some("Delete file?"),
+        Some(&format!(
+            "\"{}\" will be deleted permanently.",
+            file.display()
+        )),
+    );
+    dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    let task = task.clone();
+    // The toast goes to the window's overlay; the card itself may be gone by then.
+    let overlay = anchor
+        .ancestor(adw::ToastOverlay::static_type())
+        .map(|w| w.downgrade());
+    dialog.connect_response(None, move |_, resp| {
+        if resp != "delete" {
+            return;
+        }
+        let toast_widget = overlay.as_ref().and_then(|w| w.upgrade());
+        match std::fs::remove_file(&file) {
+            Ok(()) => {
+                let changed = {
+                    let mut t = task.borrow_mut();
+                    if t.file_path.as_deref() == Some(file.as_path()) {
+                        t.file_path = None;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    app().task_changed(&task);
+                }
+                if let Some(w) = toast_widget {
+                    toast_near(&w, "File deleted");
+                }
+            }
+            Err(e) => match toast_widget {
+                Some(w) => toast_near(&w, &format!("Deleting {} failed: {e}", file.display())),
+                None => crate::notify::error("Deleting the file failed", &e.to_string()),
+            },
+        }
+    });
+    dialog.present(Some(anchor));
 }
 
 fn context_menu(task: &TaskRef, anchor: &gtk::Widget, x: f64, y: f64) {
@@ -544,10 +656,14 @@ fn context_menu(task: &TaskRef, anchor: &gtk::Widget, x: f64, y: f64) {
         }),
     );
     if let Some(f) = file.filter(|f| f.exists()) {
+        let task = task.clone();
+        let anchor = anchor.downgrade();
         add(
-            "Delete file locally",
+            "Delete file locally…",
             Box::new(move || {
-                let _ = std::fs::remove_file(&f);
+                if let Some(a) = anchor.upgrade() {
+                    confirm_delete_file(&task, f.clone(), &a);
+                }
             }),
         );
     }
@@ -629,6 +745,7 @@ fn build_card(task: &TaskRef) -> Card {
         title,
         subtitle,
         progress,
+        shown: Cell::new(None),
     };
     update_card(&card, &task.borrow());
     card
@@ -681,12 +798,20 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
         "tasks"
     });
 
+    // The listeners below stay registered with the app forever, so they only hold weak
+    // references; the cards live as long as the window.
+    {
+        let cards = cards.clone();
+        win.connect_destroy(move |_| cards.borrow_mut().clear());
+    }
     {
         let flow = flow.downgrade();
         let stack = stack.downgrade();
-        let cards = cards.clone();
+        let cards = Rc::downgrade(&cards);
         a.on_task(move |t, is_new| {
-            let (Some(flow), Some(stack)) = (flow.upgrade(), stack.upgrade()) else {
+            let (Some(flow), Some(stack), Some(cards)) =
+                (flow.upgrade(), stack.upgrade(), cards.upgrade())
+            else {
                 return;
             };
             let id = t.borrow().id;
@@ -703,17 +828,26 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
     {
         // Removing from list.
         let flow = flow.downgrade();
-        let cards = cards.clone();
+        let stack = stack.downgrade();
+        let cards = Rc::downgrade(&cards);
         a.on_history_changed(move || {
-            let Some(flow) = flow.upgrade() else { return };
+            let (Some(flow), Some(stack), Some(cards)) =
+                (flow.upgrade(), stack.upgrade(), cards.upgrade())
+            else {
+                return;
+            };
             let live: Vec<u64> = app().tasks.borrow().iter().map(|t| t.borrow().id).collect();
-            cards.borrow_mut().retain(|id, c| {
+            let mut cards = cards.borrow_mut();
+            cards.retain(|id, c| {
                 let keep = live.contains(id);
                 if !keep {
                     flow.remove(&c.root);
                 }
                 keep
             });
+            if cards.is_empty() {
+                stack.set_visible_child_name("empty");
+            }
         });
     }
 
@@ -727,7 +861,11 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
         let s = app().config.borrow().app.default_task.clone();
         crate::task::glib_spawn(async move {
             for p in paths {
-                crate::task::upload_file(p, s.clone()).await;
+                if p.is_dir() {
+                    crate::task::upload_folder(p, s.clone()).await;
+                } else {
+                    crate::task::upload_file(p, s.clone()).await;
+                }
             }
         });
         true
@@ -736,7 +874,9 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
 
     let split = adw::OverlaySplitView::new();
     split.set_sidebar(Some(&sidebar(a)));
-    split.set_content(Some(&stack));
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&stack));
+    split.set_content(Some(&toasts));
     split.set_min_sidebar_width(230.0);
     split.set_max_sidebar_width(280.0);
 
@@ -755,12 +895,21 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
     capture.set_tooltip_text(Some("Capture region"));
     capture.connect_clicked(|_| {
         let a = app();
-        if let Some(w) = a.main_window.borrow().as_ref().and_then(|w| w.upgrade()) {
+        let win = a.main_window.borrow().as_ref().and_then(|w| w.upgrade());
+        if let Some(w) = &win {
             w.set_visible(false);
         }
+        let win = win.map(|w| w.downgrade());
         // Give the compositor time to hide the window before freezing the screen.
-        glib::timeout_add_local_once(std::time::Duration::from_millis(250), || {
-            app().run_job(Job::RectangleRegion, vec![])
+        glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
+            let settings = app().config.borrow().task_settings_for(None);
+            crate::task::glib_spawn(async move {
+                crate::jobs::run(Job::RectangleRegion, settings, vec![]).await;
+                // Bring the window back once the capture is done or was cancelled.
+                if let Some(w) = win.and_then(|w| w.upgrade()) {
+                    w.present();
+                }
+            });
         });
     });
     header.pack_start(&capture);

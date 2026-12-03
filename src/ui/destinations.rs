@@ -266,6 +266,10 @@ fn test_service(
 }
 
 pub fn open(_a: &App) {
+    const KEY: &str = "destinations";
+    if crate::ui::present_existing(KEY) {
+        return;
+    }
     let win = adw::PreferencesDialog::builder()
         .title("Destination settings")
         .content_width(760)
@@ -327,6 +331,7 @@ pub fn open(_a: &App) {
         }
         a.save_config();
     });
+    crate::ui::register_dialog(KEY, &win);
     win.present(crate::ui::parent_window().as_ref());
 }
 
@@ -469,22 +474,93 @@ fn kv_editor(
     g
 }
 
+/// Point every reference to the custom uploader `old` (`custom:old`: default task and
+/// workflow destinations, secondary uploaders) at `new`.
+fn rename_custom_refs(cfg: &mut crate::config::Config, old: &str, new: &str) {
+    let (old, new) = (format!("custom:{old}"), format!("custom:{new}"));
+    let fix = |id: &mut String| {
+        if *id == old {
+            id.clone_from(&new);
+        }
+    };
+    let fix_dest = |d: &mut crate::config::Destinations| {
+        for id in [
+            &mut d.image,
+            &mut d.text,
+            &mut d.file,
+            &mut d.url_shortener,
+            &mut d.url_sharing,
+        ] {
+            fix(id);
+        }
+    };
+    fix_dest(&mut cfg.app.default_task.destinations);
+    for h in &mut cfg.hotkeys.hotkeys {
+        fix_dest(&mut h.task.destinations);
+    }
+    let app = &mut cfg.app;
+    for id in app
+        .secondary_image_uploaders
+        .iter_mut()
+        .chain(app.secondary_text_uploaders.iter_mut())
+        .chain(app.secondary_file_uploaders.iter_mut())
+    {
+        fix(id);
+    }
+}
+
+/// Position of the custom uploader named `name`, preferring `index` (where it was when the
+/// editor was opened) so the editor keeps addressing the same entry if the list changes.
+fn locate_custom(list: &[CustomUploaderItem], index: usize, name: &str) -> Option<usize> {
+    if list.get(index).is_some_and(|c| c.name == name) {
+        Some(index)
+    } else {
+        list.iter().position(|c| c.name == name)
+    }
+}
+
+/// Whether `name` can be used for the uploader currently named `current`: custom uploaders are
+/// referenced by name, so names must be non-empty and unique.
+fn custom_name_available(list: &[CustomUploaderItem], current: &str, name: &str) -> bool {
+    !name.trim().is_empty() && (name == current || !list.iter().any(|c| c.name == name))
+}
+
 fn editor_page(
     win: &adw::PreferencesDialog,
     index: usize,
     reload: Rc<dyn Fn()>,
-) -> adw::NavigationPage {
-    let item = app().config.borrow().uploaders.custom_uploaders[index].clone();
+) -> Option<adw::NavigationPage> {
+    let item = app()
+        .config
+        .borrow()
+        .uploaders
+        .custom_uploaders
+        .get(index)?
+        .clone();
+    // Name under which the entry is stored in the configuration (identifies it).
+    let stored_name = Rc::new(RefCell::new(item.name.clone()));
     let state = Rc::new(RefCell::new(item));
     let page = adw::PreferencesPage::new();
     let commit = {
         let state = state.clone();
+        let stored_name = stored_name.clone();
         Rc::new(move || {
             let a = app();
             let mut cfg = a.config.borrow_mut();
-            if let Some(slot) = cfg.uploaders.custom_uploaders.get_mut(index) {
-                *slot = state.borrow().clone();
+            let Some(pos) = locate_custom(
+                &cfg.uploaders.custom_uploaders,
+                index,
+                &stored_name.borrow(),
+            ) else {
+                // Deleted or replaced elsewhere.
+                return;
+            };
+            let item = state.borrow().clone();
+            let old = stored_name.replace(item.name.clone());
+            if old != item.name {
+                rename_custom_refs(&mut cfg, &old, &item.name);
             }
+            cfg.uploaders.custom_uploaders[pos] = item;
         })
     };
     macro_rules! text_row {
@@ -504,10 +580,38 @@ fn editor_page(
     }
 
     let g = adw::PreferencesGroup::builder().title("General").build();
-    text_row!(g, "Name", name);
+    {
+        let r = adw::EntryRow::builder()
+            .title("Name")
+            .text(&state.borrow().name)
+            .build();
+        let state = state.clone();
+        let commit = commit.clone();
+        let stored_name = stored_name.clone();
+        r.connect_changed(move |r| {
+            let name = r.text().to_string();
+            let ok = custom_name_available(
+                &app().config.borrow().uploaders.custom_uploaders,
+                &stored_name.borrow(),
+                &name,
+            );
+            if !ok {
+                r.add_css_class("error");
+                r.set_tooltip_text(Some(
+                    "The name must not be empty or used by another custom uploader",
+                ));
+                return;
+            }
+            r.remove_css_class("error");
+            r.set_tooltip_text(None);
+            state.borrow_mut().name = name;
+            commit();
+        });
+        g.add(&r);
+    }
     let types = adw::ExpanderRow::builder()
         .title("Destination type")
-        .subtitle(&state.borrow().destination_type)
+        .subtitle(glib::markup_escape_text(&state.borrow().destination_type).as_str())
         .build();
     for (flag, _) in DESTINATION_FLAGS {
         let flag: &'static str = flag;
@@ -542,7 +646,7 @@ fn editor_page(
             };
             state.borrow_mut().destination_type = v.clone();
             if let Some(t) = types_weak.upgrade() {
-                t.set_subtitle(&v);
+                t.set_subtitle(glib::markup_escape_text(&v).as_str());
             }
             commit();
         });
@@ -721,14 +825,24 @@ fn editor_page(
     del.add_css_class("destructive-action");
     {
         let w = win.downgrade();
-        del.connect_activated(move |_| {
-            app()
-                .config
-                .borrow_mut()
-                .uploaders
-                .custom_uploaders
-                .remove(index);
-            app().save_config();
+        del.connect_activated(move |row| {
+            // Ignore repeated activations; remove the entry this editor shows, wherever it is.
+            row.set_sensitive(false);
+            let a = app();
+            let removed = {
+                let mut cfg = a.config.borrow_mut();
+                let list = &mut cfg.uploaders.custom_uploaders;
+                match locate_custom(list, index, &stored_name.borrow()) {
+                    Some(pos) => {
+                        list.remove(pos);
+                        true
+                    }
+                    None => false,
+                }
+            };
+            if removed {
+                a.save_config();
+            }
             if let Some(w) = w.upgrade() {
                 w.pop_subpage();
             }
@@ -742,14 +856,16 @@ fn editor_page(
     view.add_top_bar(&adw::HeaderBar::new());
     view.set_content(Some(&page));
     let title = state.borrow().name.clone();
-    adw::NavigationPage::builder()
-        .title(if title.is_empty() {
-            "Custom uploader".to_string()
-        } else {
-            title
-        })
-        .child(&view)
-        .build()
+    Some(
+        adw::NavigationPage::builder()
+            .title(if title.is_empty() {
+                "Custom uploader".to_string()
+            } else {
+                title
+            })
+            .child(&view)
+            .build(),
+    )
 }
 
 fn custom_test(item: &CustomUploaderItem, cat: Category) -> anyhow::Result<(String, String)> {
@@ -786,7 +902,17 @@ fn custom_test(item: &CustomUploaderItem, cat: Category) -> anyhow::Result<(Stri
     ))
 }
 
+fn push_editor(w: &adw::PreferencesDialog, index: usize, reload: Rc<dyn Fn()>) {
+    if let Some(p) = editor_page(w, index, reload) {
+        w.push_subpage(&p);
+    }
+}
+
 pub fn open_custom(a: &App) {
+    const KEY: &str = "custom-uploaders";
+    if crate::ui::present_existing(KEY) {
+        return;
+    }
     let win = adw::PreferencesDialog::builder()
         .title("Custom uploader settings")
         .content_width(760)
@@ -801,19 +927,20 @@ pub fn open_custom(a: &App) {
     page.add(&list_group);
     win.add(&page);
 
-    let rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::default();
-    let reload_cell: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
+    // Rows are tracked weakly and the reload refers to itself weakly, so no Rc cycle keeps
+    // the dialog alive; the config listener below only holds a weak reference.
+    let rows: Rc<RefCell<Vec<glib::WeakRef<adw::ActionRow>>>> = Rc::default();
     let reload: Rc<dyn Fn()> = {
         let lg = list_group.downgrade();
         let w = win.downgrade();
-        let rows = rows.clone();
-        let cell = reload_cell.clone();
-        Rc::new(move || {
+        crate::ui::self_ref_fn(move |me| {
             let (Some(lg), Some(w)) = (lg.upgrade(), w.upgrade()) else {
                 return;
             };
             for r in rows.borrow_mut().drain(..) {
-                lg.remove(&r);
+                if let Some(r) = r.upgrade() {
+                    lg.remove(&r);
+                }
             }
             let items = app().config.borrow().uploaders.custom_uploaders.clone();
             lg.set_description(
@@ -835,18 +962,17 @@ pub fn open_custom(a: &App) {
                     .build();
                 row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
                 let w2 = w.downgrade();
-                let reload = cell.borrow().clone().unwrap();
+                let reload = Rc::downgrade(me);
                 row.connect_activated(move |_| {
-                    if let Some(w) = w2.upgrade() {
-                        w.push_subpage(&editor_page(&w, i, reload.clone()));
+                    if let (Some(w), Some(reload)) = (w2.upgrade(), reload.upgrade()) {
+                        push_editor(&w, i, reload);
                     }
                 });
                 lg.add(&row);
-                rows.borrow_mut().push(row);
+                rows.borrow_mut().push(row.downgrade());
             }
         })
     };
-    *reload_cell.borrow_mut() = Some(reload.clone());
 
     let new = adw::ButtonRow::builder()
         .title("New custom uploader")
@@ -857,18 +983,25 @@ pub fn open_custom(a: &App) {
         let w = win.downgrade();
         new.connect_activated(move |_| {
             let a = app();
-            let n = a.config.borrow().uploaders.custom_uploaders.len() + 1;
-            let idx = a
-                .config
-                .borrow_mut()
-                .uploaders
-                .add_custom(CustomUploaderItem {
-                    name: format!("New uploader {n}"),
+            let idx = {
+                let mut cfg = a.config.borrow_mut();
+                let list = &cfg.uploaders.custom_uploaders;
+                // A name no other uploader has (add_custom would replace a same-named one).
+                let name = (list.len() + 1..)
+                    .map(|n| format!("New uploader {n}"))
+                    .find(|n| !list.iter().any(|c| c.name == *n))
+                    .unwrap_or_default();
+                cfg.uploaders.add_custom(CustomUploaderItem {
+                    name,
+                    // Set explicitly: new multipart uploaders send the file as "file", whatever
+                    // the serde default for files without FileFormName is.
+                    file_form_name: "file".into(),
                     ..Default::default()
-                });
+                })
+            };
             reload();
             if let Some(w) = w.upgrade() {
-                w.push_subpage(&editor_page(&w, idx, reload.clone()));
+                push_editor(&w, idx, reload.clone());
             }
         });
     }
@@ -963,11 +1096,66 @@ pub fn open_custom(a: &App) {
     actions.add(&from_url);
     reload();
     {
-        let reload = reload.clone();
-        a.on_config_changed(move || reload());
+        let reload = Rc::downgrade(&reload);
+        a.on_config_changed(move || {
+            if let Some(reload) = reload.upgrade() {
+                reload();
+            }
+        });
     }
     win.connect_closed(|_| {
         app().save_config();
     });
+    crate::ui::register_dialog(KEY, &win);
     win.present(crate::ui::parent_window().as_ref());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, HotkeySetting, Job};
+
+    fn item(name: &str) -> CustomUploaderItem {
+        CustomUploaderItem {
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rename_rewrites_all_references() {
+        let mut cfg = Config::default();
+        cfg.app.default_task.destinations.image = "custom:Old".into();
+        cfg.app.default_task.destinations.text = "custom:Other".into();
+        let mut h = HotkeySetting::new(Job::RectangleRegion, "");
+        h.task.destinations.file = "custom:Old".into();
+        cfg.hotkeys.hotkeys.push(h);
+        cfg.app.secondary_image_uploaders = vec!["imgur".into(), "custom:Old".into()];
+
+        rename_custom_refs(&mut cfg, "Old", "New");
+
+        assert_eq!(cfg.app.default_task.destinations.image, "custom:New");
+        assert_eq!(cfg.app.default_task.destinations.text, "custom:Other");
+        assert_eq!(cfg.hotkeys.hotkeys[0].task.destinations.file, "custom:New");
+        assert_eq!(cfg.app.secondary_image_uploaders, ["imgur", "custom:New"]);
+    }
+
+    #[test]
+    fn names_must_be_unique_and_non_empty() {
+        let list = [item("A"), item("B")];
+        assert!(custom_name_available(&list, "A", "A"));
+        assert!(custom_name_available(&list, "A", "C"));
+        assert!(!custom_name_available(&list, "A", "B"));
+        assert!(!custom_name_available(&list, "A", "  "));
+    }
+
+    #[test]
+    fn locate_prefers_index_then_name() {
+        let list = [item("A"), item("B"), item("C")];
+        assert_eq!(locate_custom(&list, 1, "B"), Some(1));
+        // "B" moved after an earlier entry was removed.
+        assert_eq!(locate_custom(&list[1..], 1, "B"), Some(0));
+        assert_eq!(locate_custom(&list, 1, "Z"), None);
+        assert_eq!(locate_custom(&list, 9, "C"), Some(2));
+    }
 }
