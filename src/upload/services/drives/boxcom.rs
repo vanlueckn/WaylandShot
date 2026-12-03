@@ -107,7 +107,9 @@ impl Service for BoxCom {
             // Name already used in that folder: retry once with a unique suffix.
             let name = with_suffix(
                 req.file_name,
-                &chrono::Local::now().format("%Y%m%d%H%M%S%3f").to_string(),
+                &jiff::ZonedDateTime::now()
+                    .strftime("%Y%m%d%H%M%S%3f")
+                    .to_string(),
             );
             (status, text) = upload_once(&token, &folder, &name, req, ctx)?;
         }

@@ -518,7 +518,7 @@ mod oauth1 {
                 url,
                 params,
                 &nonce,
-                &chrono::Utc::now().timestamp().to_string(),
+                &jiff::Timestamp::now().as_second().to_string(),
             )
         }
 

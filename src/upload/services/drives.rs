@@ -37,16 +37,10 @@ pub(crate) const CATS: &[Category] = &[Category::Image, Category::Text, Category
 /// Expand the ShareX-style date/random tokens used in upload paths:
 /// `%y %yy %mo %mon %mon2 %d %h %mi %s %ms %pm %w %w2 %unix %guid %ra{n} %rn{n}`.
 pub(crate) fn expand_pattern(pattern: &str) -> String {
-    expand_pattern_at(pattern, chrono::Local::now())
+    expand_pattern_at(pattern, &jiff::ZonedDateTime::now())
 }
 
-pub(crate) fn expand_pattern_at<Tz: chrono::TimeZone>(
-    pattern: &str,
-    now: chrono::DateTime<Tz>,
-) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+pub(crate) fn expand_pattern_at(pattern: &str, now: &jiff::ZonedDateTime) -> String {
     // Longest tokens first so `%mon` wins over `%mo`.
     const TOKENS: &[&str] = &[
         "guid", "unix", "mon2", "mon", "yy", "mo", "ms", "mi", "pm", "w2", "ra", "rn", "y", "d",
@@ -75,20 +69,20 @@ where
         }
         let mut rng = rand::thread_rng();
         let v = match *tok {
-            "y" => now.format("%Y").to_string(),
-            "yy" => now.format("%y").to_string(),
-            "mo" => now.format("%m").to_string(),
-            "mon" => now.format("%B").to_string(),
-            "mon2" => now.format("%b").to_string(),
-            "d" => now.format("%d").to_string(),
-            "h" => now.format("%H").to_string(),
-            "mi" => now.format("%M").to_string(),
-            "s" => now.format("%S").to_string(),
-            "ms" => now.format("%3f").to_string(),
-            "pm" => now.format("%p").to_string(),
-            "w" => now.format("%A").to_string(),
-            "w2" => now.format("%a").to_string(),
-            "unix" => now.timestamp().to_string(),
+            "y" => now.strftime("%Y").to_string(),
+            "yy" => now.strftime("%y").to_string(),
+            "mo" => now.strftime("%m").to_string(),
+            "mon" => now.strftime("%B").to_string(),
+            "mon2" => now.strftime("%b").to_string(),
+            "d" => now.strftime("%d").to_string(),
+            "h" => now.strftime("%H").to_string(),
+            "mi" => now.strftime("%M").to_string(),
+            "s" => now.strftime("%S").to_string(),
+            "ms" => now.strftime("%3f").to_string(),
+            "pm" => now.strftime("%p").to_string(),
+            "w" => now.strftime("%A").to_string(),
+            "w2" => now.strftime("%a").to_string(),
+            "unix" => now.timestamp().as_second().to_string(),
             "guid" => uuid::Uuid::new_v4().to_string(),
             "ra" => {
                 const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -225,11 +219,13 @@ pub(crate) fn check_cancel(ctx: &UploadContext) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     #[test]
     fn pattern_tokens() {
-        let t = chrono::Utc.with_ymd_and_hms(2024, 3, 7, 9, 5, 2).unwrap();
+        let t = &jiff::civil::date(2024, 3, 7)
+            .at(9, 5, 2, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap();
         assert_eq!(expand_pattern_at("/Shots/%y/%mo", t), "/Shots/2024/03");
         assert_eq!(
             expand_pattern_at("%yy-%d_%h%mi%s %mon %mon2", t),

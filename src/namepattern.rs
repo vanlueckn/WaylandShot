@@ -1,6 +1,5 @@
 //! ShareX name pattern parser (`%y-%mo-%d_%h-%mi-%s`, `%ra{10}`, `%pn`, `%t`, ...).
 
-use chrono::{Datelike, Local, Timelike};
 use rand::Rng;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -58,7 +57,7 @@ fn random_from(chars: &[u8], n: usize) -> String {
 }
 
 pub fn parse(pattern: &str, ctx: &NameContext) -> String {
-    let now = Local::now();
+    let now = jiff::ZonedDateTime::now();
     let mut out = String::new();
     let mut rest = pattern;
     // Longest codes first so `%mon2` wins over `%mon` and `%mo`.
@@ -88,18 +87,18 @@ pub fn parse(pattern: &str, ctx: &NameContext) -> String {
                         "%y" => format!("{:04}", now.year()),
                         "%yy" => format!("{:02}", now.year() % 100),
                         "%mo" => format!("{:02}", now.month()),
-                        "%mon" => now.format("%B").to_string(),
-                        "%mon2" => now.format("%b").to_string(),
+                        "%mon" => now.strftime("%B").to_string(),
+                        "%mon2" => now.strftime("%b").to_string(),
                         "%d" => format!("{:02}", now.day()),
                         "%h" => format!("{:02}", now.hour()),
                         "%mi" => format!("{:02}", now.minute()),
                         "%s" => format!("{:02}", now.second()),
-                        "%ms" => format!("{:03}", now.timestamp_subsec_millis()),
-                        "%pm" => now.format("%p").to_string(),
-                        "%w" => now.format("%A").to_string(),
-                        "%w2" => now.format("%a").to_string(),
-                        "%wy" => format!("{:02}", now.iso_week().week()),
-                        "%unix" => now.timestamp().to_string(),
+                        "%ms" => format!("{:03}", now.subsec_nanosecond() / 1_000_000),
+                        "%pm" => now.strftime("%p").to_string(),
+                        "%w" => now.strftime("%A").to_string(),
+                        "%w2" => now.strftime("%a").to_string(),
+                        "%wy" => format!("{:02}", now.iso_week_date().week()),
+                        "%unix" => now.timestamp().as_second().to_string(),
                         "%i" => (AUTO_INCREMENT.fetch_add(1, Ordering::Relaxed) + 1).to_string(),
                         "%ra" => random_from(
                             b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",

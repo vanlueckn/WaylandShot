@@ -9,10 +9,8 @@ all-features = true
 [advisories]
 # Every RustSec advisory (vulnerable, unmaintained, unsound, yanked) fails the check.
 # Add an entry here with a reason if one cannot be fixed yet:
-ignore = [
-  # No fixed release exists; migrating the date handling to `jiff` is tracked separately.
-  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, no replacement wired in yet" },
-]
+# ignore = [{ id = "RUSTSEC-0000-0000", reason = "…" }]
+ignore = []
 
 [licenses]
 # Licenses compatible with distributing WaylandShot under MIT.

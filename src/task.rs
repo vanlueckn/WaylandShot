@@ -54,7 +54,7 @@ pub struct TaskInfo {
     pub result: UploadResult,
     pub host: String,
     pub error: String,
-    pub started: chrono::DateTime<chrono::Local>,
+    pub started: jiff::ZonedDateTime,
     pub upload_ctx: UploadContext,
     pub window: Option<WindowInfo>,
 }
@@ -74,7 +74,7 @@ fn new_task(kind: Category, name: &str) -> TaskRef {
         result: UploadResult::default(),
         host: String::new(),
         error: String::new(),
-        started: chrono::Local::now(),
+        started: jiff::ZonedDateTime::now(),
         upload_ctx: UploadContext::default(),
         window: None,
     }));
@@ -493,7 +493,7 @@ fn add_history(t: &TaskInfo, path: &Path, r: &UploadResult) {
     }
     let item = HistoryItem {
         id: uuid::Uuid::new_v4().to_string(),
-        date: t.started.to_rfc3339(),
+        date: crate::history::format_date(&t.started),
         kind: match t.kind {
             Category::Image => "Image",
             Category::Text => "Text",

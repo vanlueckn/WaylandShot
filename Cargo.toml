@@ -12,7 +12,6 @@ async-channel = "2.5.0"
 async-io = "2.6.0"
 base64 = "0.22"
 blake3 = "1.8.9"
-chrono = "0.4.45"
 crc32fast = "1.5.6"
 dirs = "7.0.0"
 env_logger = "0.11.12"
@@ -23,6 +22,7 @@ hex = "0.4.3"
 hmac = "0.12"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "tiff", "ico", "pnm"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
+jiff = "1.1"
 ksni = { version = "0.3.8", default-features = false, features = ["blocking", "async-io"] }
 lettre = { version = "0.11.25", default-features = false, features = ["smtp-transport", "builder", "rustls-tls", "hostname"] }
 libc = "0.2.191"

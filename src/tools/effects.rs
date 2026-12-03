@@ -602,7 +602,7 @@ pub fn apply_effect(img: &RgbaImage, effect: &Effect) -> RgbaImage {
             offset_x,
             offset_y,
         } => {
-            let text = expand_date_placeholders(text, chrono::Local::now());
+            let text = expand_date_placeholders(text, &jiff::ZonedDateTime::now());
             let label = render_text(
                 &text,
                 font,
@@ -690,19 +690,13 @@ pub fn apply_effect(img: &RgbaImage, effect: &Effect) -> RgbaImage {
 
 /// Replace ShareX-style date placeholders: %y year, %mo month, %d day, %h hour,
 /// %mi minute, %s second.
-pub fn expand_date_placeholders<Tz: chrono::TimeZone>(
-    text: &str,
-    now: chrono::DateTime<Tz>,
-) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    text.replace("%mo", &now.format("%m").to_string())
-        .replace("%mi", &now.format("%M").to_string())
-        .replace("%y", &now.format("%Y").to_string())
-        .replace("%d", &now.format("%d").to_string())
-        .replace("%h", &now.format("%H").to_string())
-        .replace("%s", &now.format("%S").to_string())
+pub fn expand_date_placeholders(text: &str, now: &jiff::ZonedDateTime) -> String {
+    text.replace("%mo", &now.strftime("%m").to_string())
+        .replace("%mi", &now.strftime("%M").to_string())
+        .replace("%y", &now.strftime("%Y").to_string())
+        .replace("%d", &now.strftime("%d").to_string())
+        .replace("%h", &now.strftime("%H").to_string())
+        .replace("%s", &now.strftime("%S").to_string())
 }
 
 /// Target size for a Resize effect (0 = automatic).
@@ -2299,10 +2293,12 @@ mod tests {
         );
         assert_eq!(Anchor::Center.place((100, 50), (10, 10), 0, 0), (45, 20));
         assert_eq!(Anchor::TopLeft.place((100, 50), (10, 10), 2, 3), (2, 3));
-        use chrono::TimeZone;
-        let t = chrono::Utc.with_ymd_and_hms(2026, 3, 4, 5, 6, 7).unwrap();
+        let t = jiff::civil::date(2026, 3, 4)
+            .at(5, 6, 7, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap();
         assert_eq!(
-            expand_date_placeholders("%y-%mo-%d %h:%mi:%s", t),
+            expand_date_placeholders("%y-%mo-%d %h:%mi:%s", &t),
             "2026-03-04 05:06:07"
         );
     }
