@@ -16,6 +16,12 @@ pub use task::*;
 pub use uploaders::UploadersConfig;
 
 pub const APP_NAME: &str = "WaylandShot";
+/// Project page, shown in the About dialog.
+pub const WEBSITE_URL: &str = "https://github.com/vanlueckn/WaylandShot";
+/// Where to report bugs.
+pub const ISSUES_URL: &str = "https://github.com/vanlueckn/WaylandShot/issues";
+/// Donations (Ko-fi), linked from the main menu and the About dialog.
+pub const DONATE_URL: &str = "https://ko-fi.com/U7U1HZV2R";
 pub const APP_ID: &str = "io.github.vanlueckn.WaylandShot";
 
 /// Directory holding all configuration files. Can be overridden with `WAYLANDSHOT_CONFIG_DIR`

@@ -516,9 +516,9 @@ pub fn open_indexer(app: &adw::Application, folder: Option<PathBuf>) {
         .build();
     let depth = adw::SpinRow::builder()
         .title("Max depth")
-        .subtitle("0 = unlimited")
         .adjustment(&gtk::Adjustment::new(0.0, 0.0, 100.0, 1.0, 5.0, 0.0))
         .build();
+    super::zero_means(&depth, "Unlimited");
     let d = IndexSettings::default();
     let skip_hidden = adw::SwitchRow::builder()
         .title("Skip hidden files")
@@ -575,8 +575,21 @@ pub fn open_indexer(app: &adw::Application, folder: Option<PathBuf>) {
     content.append(&frame);
     toasts.set_child(Some(&content));
 
-    let refresh = icon_button("view-refresh-symbolic", "Index");
+    // The main action sits in the header bar, like in the other tools; the bottom bar holds
+    // what you can do with the result.
+    let refresh = gtk::Button::with_label("Index");
     refresh.add_css_class("suggested-action");
+    header.pack_end(&refresh);
+    // Nothing to index until a folder is chosen.
+    refresh.set_sensitive(false);
+    {
+        let refresh = refresh.downgrade();
+        folder_row.connect_subtitle_notify(move |_| {
+            if let Some(r) = refresh.upgrade() {
+                r.set_sensitive(true);
+            }
+        });
+    }
     let save = icon_button("document-save-symbolic", "Save…");
     let copy = icon_button("edit-copy-symbolic", "Copy");
     let upload = icon_button("document-send-symbolic", "Upload");
@@ -585,10 +598,23 @@ pub fn open_indexer(app: &adw::Application, folder: Option<PathBuf>) {
     bar.set_margin_top(6);
     bar.set_margin_bottom(6);
     bar.set_margin_end(12);
-    for b in [&refresh, &save, &copy, &upload] {
+    for b in [&save, &copy, &upload] {
         bar.append(b);
     }
     view.add_bottom_bar(&bar);
+    // Saving, copying or uploading needs an index first.
+    let set_output_actions = {
+        let (save, copy, upload) = (save.downgrade(), copy.downgrade(), upload.downgrade());
+        move |has: bool| {
+            for b in [&save, &copy, &upload] {
+                if let Some(b) = b.upgrade() {
+                    b.set_sensitive(has);
+                }
+            }
+        }
+    };
+    set_output_actions(false);
+    buffer.connect_changed(move |b| set_output_actions(b.char_count() > 0));
 
     let ui = Rc::new(Ui {
         win: win.downgrade(),

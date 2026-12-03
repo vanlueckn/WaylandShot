@@ -426,7 +426,7 @@ pub fn open(_a: &App) {
         return;
     }
     let win = adw::PreferencesDialog::builder()
-        .title("Hotkey settings")
+        .title("Hotkeys")
         .content_width(720)
         .content_height(680)
         .build();
@@ -439,10 +439,12 @@ pub fn open(_a: &App) {
         .build();
     let export = adw::ButtonRow::builder()
         .title("Show compositor key binding config…")
+        .start_icon_name("document-properties-symbolic")
         .build();
     export.connect_activated(|_| config_dialog(&app()));
     let reregister = adw::ButtonRow::builder()
         .title("Register hotkeys with the desktop portal")
+        .start_icon_name("view-refresh-symbolic")
         .build();
     reregister.connect_activated(|_| {
         let a = app();

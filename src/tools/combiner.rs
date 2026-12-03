@@ -254,39 +254,41 @@ pub fn open_combiner(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
     header.pack_end(&save);
 
     // options
-    let orient = gtk::DropDown::from_strings(&["Horizontal", "Vertical"]);
-    let align = gtk::DropDown::from_strings(&["Top / Left", "Center", "Bottom / Right"]);
-    align.set_selected(1);
-    let spacing = gtk::SpinButton::with_range(0.0, 2000.0, 1.0);
-    let padding = gtk::SpinButton::with_range(0.0, 2000.0, 1.0);
+    let orient = adw::ComboRow::builder()
+        .title("Orientation")
+        .model(&gtk::StringList::new(&["Horizontal", "Vertical"]))
+        .build();
+    let align = adw::ComboRow::builder()
+        .title("Alignment")
+        .model(&gtk::StringList::new(&[
+            "Top / Left",
+            "Center",
+            "Bottom / Right",
+        ]))
+        .selected(1)
+        .build();
+    let spacing = adw::SpinRow::with_range(0.0, 2000.0, 1.0);
+    spacing.set_title("Spacing");
+    let padding = adw::SpinRow::with_range(0.0, 2000.0, 1.0);
+    padding.set_title("Padding");
     let bg =
         gtk::ColorDialogButton::new(Some(gtk::ColorDialog::builder().with_alpha(true).build()));
     bg.set_rgba(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
-    let autofill = gtk::Switch::builder().halign(gtk::Align::Start).build();
-    let grid = gtk::Grid::builder()
-        .row_spacing(6)
-        .column_spacing(10)
+    bg.set_valign(gtk::Align::Center);
+    let bg_row = adw::ActionRow::builder().title("Background").build();
+    bg_row.add_suffix(&bg);
+    bg_row.set_activatable_widget(Some(&bg));
+    let autofill = adw::SwitchRow::builder()
+        .title("Auto fill")
+        .subtitle("Scale images to the same height (or width), keeping their aspect ratio")
         .build();
-    for (i, (l, w)) in [
-        ("Orientation", orient.upcast_ref::<gtk::Widget>()),
-        ("Alignment", align.upcast_ref()),
-        ("Spacing", spacing.upcast_ref()),
-        ("Padding", padding.upcast_ref()),
-        ("Background", bg.upcast_ref()),
-        ("Auto fill", autofill.upcast_ref()),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        grid.attach(
-            &gtk::Label::builder().label(l).xalign(0.0).build(),
-            0,
-            i as i32,
-            1,
-            1,
-        );
-        grid.attach(w, 1, i as i32, 1, 1);
-    }
+    let grid = adw::PreferencesGroup::builder().title("Layout").build();
+    grid.add(&orient);
+    grid.add(&align);
+    grid.add(&spacing);
+    grid.add(&padding);
+    grid.add(&bg_row);
+    grid.add(&autofill);
     let left = gtk::Box::new(gtk::Orientation::Vertical, 10);
     left.set_margin_start(10);
     left.set_margin_end(10);
@@ -302,6 +304,8 @@ pub fn open_combiner(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
     left.append(&grid);
 
     let right = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    // The preview gets the spare width, not the options column.
+    right.set_hexpand(true);
     right.set_margin_top(10);
     right.set_margin_end(10);
     right.set_margin_bottom(10);
@@ -355,9 +359,9 @@ pub fn open_combiner(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
     let c = changed.clone();
     align.connect_selected_notify(move |_| c());
     let c = changed.clone();
-    spacing.connect_value_changed(move |_| c());
+    spacing.connect_value_notify(move |_| c());
     let c = changed.clone();
-    padding.connect_value_changed(move |_| c());
+    padding.connect_value_notify(move |_| c());
     let c = changed.clone();
     bg.connect_rgba_notify(move |_| c());
     let c = changed.clone();

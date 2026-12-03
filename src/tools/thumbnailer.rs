@@ -5,7 +5,7 @@
 use adw::prelude::*;
 use gtk::{gio, glib};
 use image::RgbaImage;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -155,13 +155,35 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
         .wrap(true)
         .css_classes(["dim-label"])
         .build();
-    let progress = gtk::ProgressBar::new();
+    let progress = gtk::ProgressBar::builder().visible(false).build();
+    let run = gtk::Button::builder()
+        .label("Create Thumbnails")
+        .css_classes(["suggested-action"])
+        .sensitive(false)
+        .build();
 
+    // Set while thumbnails are being created, so editing the list cannot start a second run.
+    let busy = Rc::new(Cell::new(false));
     let rebuild: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     *rebuild.borrow_mut() = Some(Box::new({
         let (list, files, rebuild) = (list.clone(), files.clone(), Rc::downgrade(&rebuild));
+        let run = run.downgrade();
+        let busy = busy.clone();
         move || {
             list.remove_all();
+            // remove_all() also drops the placeholder.
+            list.set_placeholder(Some(
+                &gtk::Label::builder()
+                    .label("No images added")
+                    .css_classes(["dim-label"])
+                    .margin_top(12)
+                    .margin_bottom(12)
+                    .build(),
+            ));
+            // Nothing to do without images.
+            if let Some(r) = run.upgrade() {
+                r.set_sensitive(!busy.get() && !files.borrow().is_empty());
+            }
             for (i, f) in files.borrow().iter().enumerate() {
                 let row = adw::ActionRow::builder()
                     .title(glib::markup_escape_text(
@@ -192,14 +214,6 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
             }
         }
     }));
-    list.set_placeholder(Some(
-        &gtk::Label::builder()
-            .label("No images. Use + to add some.")
-            .css_classes(["dim-label"])
-            .margin_top(12)
-            .margin_bottom(12)
-            .build(),
-    ));
     let refresh = {
         let rebuild = rebuild.clone();
         move || {
@@ -210,13 +224,17 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
     };
     refresh();
 
-    let width = adw::SpinRow::with_range(0.0, 10000.0, 1.0);
-    width.set_title("Width");
-    width.set_subtitle("0 = automatic");
+    let width = adw::SpinRow::builder()
+        .title("Width")
+        .adjustment(&gtk::Adjustment::new(0.0, 0.0, 10000.0, 1.0, 10.0, 0.0))
+        .build();
     width.set_value(200.0);
-    let height = adw::SpinRow::with_range(0.0, 10000.0, 1.0);
-    height.set_title("Height");
-    height.set_subtitle("0 = automatic");
+    super::zero_means(&width, "Automatic");
+    let height = adw::SpinRow::builder()
+        .title("Height")
+        .adjustment(&gtk::Adjustment::new(0.0, 0.0, 10000.0, 1.0, 10.0, 0.0))
+        .build();
+    super::zero_means(&height, "Automatic");
     let format = adw::ComboRow::builder()
         .title("Format")
         .model(&gtk::StringList::new(&[
@@ -234,7 +252,7 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
         .text("-thumbnail")
         .build();
     let outdir = adw::EntryRow::builder()
-        .title("Output folder (empty = next to source)")
+        .title("Output folder (leave empty to save next to each image)")
         .build();
     let browse = gtk::Button::builder()
         .icon_name("folder-open-symbolic")
@@ -258,20 +276,21 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
     let add = gtk::Button::builder()
         .icon_name("list-add-symbolic")
         .tooltip_text("Add images")
+        .css_classes(["flat"])
         .build();
-    let run = gtk::Button::builder()
-        .label("Create thumbnails")
-        .css_classes(["suggested-action"])
-        .build();
-    header.pack_start(&add);
     header.pack_end(&run);
+    let images_group = adw::PreferencesGroup::builder()
+        .title("Images")
+        .header_suffix(&add)
+        .build();
+    images_group.add(&list);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.set_margin_start(12);
     content.set_margin_end(12);
     content.set_margin_top(12);
     content.set_margin_bottom(12);
-    content.append(&list);
+    content.append(&images_group);
     content.append(&opts_group);
     content.append(&progress);
     content.append(&status);
@@ -325,6 +344,8 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
     run.connect_clicked(glib::clone!(
         #[strong]
         files,
+        #[strong]
+        busy,
         #[weak]
         status,
         #[weak]
@@ -349,7 +370,10 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
             if list.is_empty() {
                 return;
             }
+            busy.set(true);
             btn.set_sensitive(false);
+            progress.set_fraction(0.0);
+            progress.set_visible(true);
             let (tx, rx) = async_channel::unbounded::<(usize, Result<PathBuf, String>)>();
             let total = list.len();
             std::thread::spawn(move || {
@@ -361,6 +385,7 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
                 }
             });
             let btn = btn.clone();
+            let (files, busy) = (files.clone(), busy.clone());
             glib::spawn_future_local(async move {
                 let (mut ok, mut errs) = (0, Vec::new());
                 while let Ok((i, r)) = rx.recv().await {
@@ -375,7 +400,9 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
                     msg.push_str(&format!("\n{}", errs.join("\n")));
                 }
                 status.set_text(&msg);
-                btn.set_sensitive(true);
+                progress.set_visible(false);
+                busy.set(false);
+                btn.set_sensitive(!files.borrow().is_empty());
             });
         }
     ));

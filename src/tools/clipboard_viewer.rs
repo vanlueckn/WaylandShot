@@ -374,8 +374,10 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
         .build();
     header.pack_start(&refresh);
 
+    // No selection: a highlighted row would read as "showing this format" while the preview
+    // is shown; the raw view names its format in its own title.
     let formats = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::Single)
+        .selection_mode(gtk::SelectionMode::None)
         .css_classes(["navigation-sidebar"])
         .build();
     let side = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -388,13 +390,26 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
             .build(),
     );
     side.append(
+        &gtk::Label::builder()
+            .label("Click a format to see its raw data.")
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["caption", "dim-label"])
+            .margin_start(8)
+            .build(),
+    );
+    side.append(
         &gtk::ScrolledWindow::builder()
             .child(&formats)
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build(),
     );
-    let show_content = gtk::Button::builder().label("Show content").build();
+    let show_content = gtk::Button::builder()
+        .label("Show Preview")
+        .tooltip_text("Back to the preview of the clipboard content")
+        .sensitive(false)
+        .build();
     side.append(&show_content);
     side.set_width_request(240);
 
@@ -484,6 +499,16 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
     });
     let weak: Weak<Ui> = Rc::downgrade(&ui);
 
+    // "Show Preview" only makes sense while raw data is on screen. Following the stack
+    // avoids races with the asynchronous raw read and clipboard refreshes.
+    {
+        let b = show_content.downgrade();
+        ui.stack.connect_visible_child_name_notify(move |st| {
+            if let Some(b) = b.upgrade() {
+                b.set_sensitive(st.visible_child_name().as_deref() == Some("raw"));
+            }
+        });
+    }
     let w = weak.clone();
     refresh.connect_clicked(move |_| {
         if let Some(ui) = w.upgrade() {
@@ -493,7 +518,6 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
     let w = weak.clone();
     show_content.connect_clicked(move |_| {
         if let Some(ui) = w.upgrade() {
-            ui.formats.unselect_all();
             let c = ui.content.borrow().clone();
             ui.set_content(c);
         }

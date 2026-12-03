@@ -1058,9 +1058,16 @@ pub fn open_custom(a: &App) {
             let reload = reload.clone();
             let w = w.clone();
             crate::task::glib_spawn(async move {
-                let Some(url) =
-                    crate::ui::dialogs::text_input(&app(), "Import .sxcu from URL", "", false)
-                        .await
+                let Some(url) = crate::ui::dialogs::text_input(
+                    &app(),
+                    "Import .sxcu from URL",
+                    "",
+                    "Import",
+                    "URL",
+                    "",
+                    false,
+                )
+                .await
                 else {
                     return;
                 };

@@ -384,6 +384,9 @@ struct Ui {
     alpha: gtk::Scale,
     entries: Vec<(ColorFormat, gtk::Entry)>,
     recent: gtk::FlowBox,
+    /// Shown instead of the swatches while there are none.
+    recent_empty: gtk::Label,
+    recent_clear: gtk::Button,
     color: Cell<Hsva>,
     updating: Cell<bool>,
     recent_cache: RefCell<Vec<[u8; 4]>>,
@@ -454,6 +457,8 @@ impl Ui {
             });
             self.recent.append(&btn);
         }
+        self.recent_empty.set_visible(list.is_empty());
+        self.recent_clear.set_sensitive(!list.is_empty());
         *self.recent_cache.borrow_mut() = list;
     }
 
@@ -613,6 +618,13 @@ pub fn open_color_picker(app: &adw::Application, initial: Option<[u8; 4]>) {
     right.set_hexpand(true);
     right.append(&grid);
     right.append(&recent_head);
+    let recent_empty = gtk::Label::builder()
+        .label("Colors you copy or pick from the screen appear here.")
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["dim-label"])
+        .build();
+    right.append(&recent_empty);
     let recent_scroll = gtk::ScrolledWindow::builder()
         .child(&recent)
         .vexpand(true)
@@ -642,6 +654,8 @@ pub fn open_color_picker(app: &adw::Application, initial: Option<[u8; 4]>) {
         alpha: alpha.clone(),
         entries: entries.clone(),
         recent: recent.clone(),
+        recent_empty,
+        recent_clear: clear_btn.clone(),
         color: Cell::new(Hsva::from_rgba(start, 0.0)),
         updating: Cell::new(false),
         recent_cache: RefCell::new(Vec::new()),

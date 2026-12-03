@@ -123,8 +123,8 @@ fn install_css() {
          .pin-frame { margin: 0; }
          .pin-frame.pin-shadow { margin: 14px; box-shadow: 0 3px 12px 2px rgba(0,0,0,0.45); }
          .pin-frame.pin-border { outline: 2px solid @accent_bg_color; outline-offset: -2px; }
-         .pin-toolbar { border-radius: 8px; padding: 2px; }
-         .pin-toolbar button { min-width: 24px; min-height: 24px; padding: 2px; }",
+         .pin-toolbar { border-radius: 999px; padding: 3px; }
+         .pin-toolbar button { min-width: 32px; min-height: 32px; padding: 0; }",
     );
     if let Some(d) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
@@ -280,7 +280,17 @@ pub fn pin_image_at(app: &impl IsA<gtk::Application>, img: RgbaImage, pos: Optio
     b_copy.connect_clicked(glib::clone!(
         #[weak]
         pin,
-        move |_| pin.copy()
+        move |b| {
+            pin.copy();
+            // Brief check mark: the click visibly did something.
+            b.set_icon_name("object-select-symbolic");
+            let w = b.downgrade();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                if let Some(b) = w.upgrade() {
+                    b.set_icon_name("edit-copy-symbolic");
+                }
+            });
+        }
     ));
     b_save.connect_clicked(glib::clone!(
         #[weak]

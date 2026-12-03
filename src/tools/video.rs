@@ -756,6 +756,18 @@ struct Shell {
     cancel: gtk::Button,
     /// Cancel flag of the running job, if any.
     job: RefCell<Option<Arc<AtomicBool>>>,
+    /// Set while a job runs; shared with the input's change handler.
+    busy: Rc<Cell<bool>>,
+    /// ffmpeg is on PATH.
+    ffmpeg: bool,
+}
+
+impl Shell {
+    /// Start is usable when ffmpeg exists, an input is set and no job is running.
+    fn update_start(&self) {
+        self.start
+            .set_sensitive(self.ffmpeg && !self.busy.get() && !self.input.text().trim().is_empty());
+    }
 }
 
 impl Shell {
@@ -786,7 +798,11 @@ fn shell(
     input.add_suffix(&browse);
     let group = adw::PreferencesGroup::new();
     group.add(&input);
-    let progress = gtk::ProgressBar::builder().show_text(true).build();
+    // Only shown once a job runs; idle "0 %" bars read as stuck work.
+    let progress = gtk::ProgressBar::builder()
+        .show_text(true)
+        .visible(false)
+        .build();
     let status = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
@@ -796,11 +812,21 @@ fn shell(
     let start = gtk::Button::builder()
         .label(start_label)
         .css_classes(["suggested-action"])
+        .sensitive(false)
         .build();
     let cancel = gtk::Button::builder()
         .label("Cancel")
-        .sensitive(false)
+        .visible(false)
         .build();
+    let busy = Rc::new(Cell::new(false));
+    let ffmpeg = which("ffmpeg").is_some();
+    input.connect_changed(glib::clone!(
+        #[weak]
+        start,
+        #[strong]
+        busy,
+        move |e| start.set_sensitive(ffmpeg && !busy.get() && !e.text().trim().is_empty())
+    ));
     let header = adw::HeaderBar::new();
     header.pack_end(&start);
     header.pack_start(&cancel);
@@ -834,9 +860,8 @@ fn shell(
                 });
         }
     ));
-    if which("ffmpeg").is_none() {
+    if !ffmpeg {
         status.set_text("ffmpeg was not found in PATH. Install ffmpeg to use this tool.");
-        start.set_sensitive(false);
     }
     let sh = Shell {
         window: window.downgrade(),
@@ -847,6 +872,8 @@ fn shell(
         start,
         cancel,
         job: RefCell::new(None),
+        busy,
+        ffmpeg,
     };
     (sh, window)
 }
@@ -872,8 +899,10 @@ fn which(bin: &str) -> Option<PathBuf> {
 }
 
 fn spin_row(title: &str, subtitle: &str, min: f64, max: f64, v: f64) -> adw::SpinRow {
-    let r = adw::SpinRow::with_range(min, max, 1.0);
-    r.set_title(title);
+    let r = adw::SpinRow::builder()
+        .title(title)
+        .adjustment(&gtk::Adjustment::new(v, min, max, 1.0, 10.0, 0.0))
+        .build();
     if !subtitle.is_empty() {
         r.set_subtitle(subtitle);
     }
@@ -923,9 +952,11 @@ fn run_job(
     let cancel = Arc::new(AtomicBool::new(false));
     *sh.job.borrow_mut() = Some(cancel.clone());
     let (tx, rx) = async_channel::unbounded::<Msg>();
-    sh.start.set_sensitive(false);
-    sh.cancel.set_sensitive(true);
+    sh.busy.set(true);
+    sh.update_start();
+    sh.cancel.set_visible(true);
     sh.progress.set_fraction(0.0);
+    sh.progress.set_visible(true);
     sh.status.set_text("Working…");
     let c2 = cancel.clone();
     let handler = sh
@@ -939,12 +970,8 @@ fn run_job(
         });
         let _ = tx.send_blocking(Msg::Done(r.map_err(|e| e.to_string())));
     });
-    let (start, cancel_btn, progress, status) = (
-        sh.start.clone(),
-        sh.cancel.clone(),
-        sh.progress.clone(),
-        sh.status.clone(),
-    );
+    let (cancel_btn, progress, status) =
+        (sh.cancel.clone(), sh.progress.clone(), sh.status.clone());
     let w = Rc::downgrade(sh);
     glib::spawn_future_local(async move {
         while let Ok(m) = rx.recv().await {
@@ -958,18 +985,23 @@ fn run_job(
                             status.set_text(&msg);
                             super::host::with(|h| (h.notify)("WaylandShot", &msg));
                         }
-                        Err(e) => status.set_text(&format!("Failed: {e}")),
+                        Err(e) => {
+                            // A bar frozen at a partial value would look like stuck work.
+                            progress.set_visible(false);
+                            status.set_text(&format!("Failed: {e}"));
+                        }
                     }
                     break;
                 }
             }
         }
+        cancel_btn.disconnect(handler);
+        cancel_btn.set_visible(false);
         if let Some(sh) = w.upgrade() {
             sh.job.borrow_mut().take();
+            sh.busy.set(false);
+            sh.update_start();
         }
-        cancel_btn.disconnect(handler);
-        cancel_btn.set_sensitive(false);
-        start.set_sensitive(true);
     });
 }
 
@@ -991,21 +1023,12 @@ pub fn open_video_converter(app: &impl IsA<gtk::Application>, file: Option<PathB
         .title("Output format")
         .model(&gtk::StringList::new(&labels))
         .build();
-    let crf = spin_row(
-        "Quality (CRF)",
-        "Lower = better quality, 0 = codec default",
-        0.0,
-        63.0,
-        0.0,
-    );
-    let fps = spin_row("Frame rate", "0 = keep", 0.0, 240.0, 0.0);
-    let width = spin_row(
-        "Width",
-        "0 = keep, height follows aspect ratio",
-        0.0,
-        7680.0,
-        0.0,
-    );
+    let crf = spin_row("Quality (CRF)", "Lower is better quality", 0.0, 63.0, 0.0);
+    super::zero_means(&crf, "Codec default");
+    let fps = spin_row("Frame rate", "", 0.0, 240.0, 0.0);
+    super::zero_means(&fps, "Keep");
+    let width = spin_row("Width", "Height follows the aspect ratio", 0.0, 7680.0, 0.0);
+    super::zero_means(&width, "Keep");
     let audio = adw::SwitchRow::builder()
         .title("Keep audio")
         .active(true)
@@ -1144,7 +1167,8 @@ pub fn open_video_converter(app: &impl IsA<gtk::Application>, file: Option<PathB
 pub fn open_video_thumbnailer(app: &impl IsA<gtk::Application>, file: Option<PathBuf>) {
     let (sh, win) = shell(app, "Video thumbnailer", "Create");
     let count = spin_row("Screenshots", "Taken at even intervals", 1.0, 200.0, 9.0);
-    let width = spin_row("Frame width", "0 = original size", 0.0, 7680.0, 480.0);
+    let width = spin_row("Frame width", "", 0.0, 7680.0, 480.0);
+    super::zero_means(&width, "Original");
     let combine = adw::SwitchRow::builder()
         .title("Combine into contact sheet")
         .subtitle("With timestamps")

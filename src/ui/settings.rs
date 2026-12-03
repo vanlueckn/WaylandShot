@@ -61,9 +61,19 @@ pub fn spin<T: 'static>(
     get: fn(&T) -> f64,
     set: fn(&mut T, f64),
 ) -> adw::SpinRow {
-    let row = adw::SpinRow::with_range(min, max, step);
-    row.set_title(title);
-    row.set_value(get(&s.borrow()));
+    // Built from an adjustment rather than with_range: with_range rows ignore the text that
+    // `crate::tools::zero_means` puts in place of 0.
+    let row = adw::SpinRow::builder()
+        .title(title)
+        .adjustment(&gtk::Adjustment::new(
+            get(&s.borrow()),
+            min,
+            max,
+            step,
+            step * 10.0,
+            0.0,
+        ))
+        .build();
     if step < 1.0 {
         row.set_digits(1);
     }
@@ -145,10 +155,26 @@ fn destination_row(s: &Shared<TaskSettings>, cat: Category) -> adw::ComboRow {
     }
     let s = s.clone();
     let ids: Vec<String> = list.into_iter().map(|(id, _)| id).collect();
+    let mark = |r: &adw::ComboRow, id: &str| {
+        let a = app();
+        let config = a.config.borrow();
+        let cfg = &config.uploaders;
+        let ok = crate::upload::resolve(id, cfg).is_none_or(|res| {
+            let svc = res.service();
+            svc.is_configured(&cfg.service(svc.id()))
+        });
+        r.set_subtitle(if ok {
+            ""
+        } else {
+            "Not configured – set it up in Destinations"
+        });
+    };
+    mark(&row, &current);
     row.connect_selected_notify(move |r| {
         let Some(id) = ids.get(r.selected() as usize).cloned() else {
             return;
         };
+        mark(r, &id);
         let d = &mut s.borrow_mut().destinations;
         match cat {
             Category::Image => d.image = id,
@@ -311,8 +337,8 @@ pub fn task_pages(
     s: &Shared<TaskSettings>,
     edited_later: Rc<dyn Fn()>,
 ) -> Vec<adw::PreferencesPage> {
-    // General
-    let general = page("General", "preferences-system-symbolic");
+    // Notifications and output ("General" is taken by Preferences).
+    let general = page("Feedback", "preferences-system-notifications-symbolic");
     let g = group("Notifications", "");
     g.add(&switch(
         s,
@@ -486,15 +512,17 @@ pub fn task_pages(
         |t| t.image.jpeg_quality as f64,
         |t, v| t.image.jpeg_quality = v as u8,
     ));
-    g.add(&spin(
+    let row = spin(
         s,
-        "Use second format above size (KiB, 0 = off)",
+        "Use second format above size (KiB)",
         0.0,
         1_000_000.0,
         100.0,
         |t| t.image.image_size_limit_kb as f64,
         |t, v| t.image.image_size_limit_kb = v as u32,
-    ));
+    );
+    crate::tools::zero_means(&row, "Off");
+    g.add(&row);
     g.add(&combo(
         s,
         "Second format",
@@ -504,24 +532,28 @@ pub fn task_pages(
     ));
     img.add(&g);
     let g = group("Thumbnail", "\"Save thumbnail image to file\" task");
-    g.add(&spin(
+    let row = spin(
         s,
-        "Width (0 = auto)",
+        "Width",
         0.0,
         10000.0,
         10.0,
         |t| t.image.thumbnail_width as f64,
         |t, v| t.image.thumbnail_width = v as u32,
-    ));
-    g.add(&spin(
+    );
+    crate::tools::zero_means(&row, "Automatic");
+    g.add(&row);
+    let row = spin(
         s,
-        "Height (0 = auto)",
+        "Height",
         0.0,
         10000.0,
         10.0,
         |t| t.image.thumbnail_height as f64,
         |t, v| t.image.thumbnail_height = v as u32,
-    ));
+    );
+    crate::tools::zero_means(&row, "Automatic");
+    g.add(&row);
     g.add(&entry(
         s,
         "File name suffix",
@@ -615,15 +647,17 @@ pub fn task_pages(
         |t| t.recording.start_delay_secs as f64,
         |t, v| t.recording.start_delay_secs = v as u32,
     ));
-    g.add(&spin(
+    let row = spin(
         s,
-        "Stop after (seconds, 0 = never)",
+        "Stop after (seconds)",
         0.0,
         36000.0,
         1.0,
         |t| t.recording.max_duration_secs as f64,
         |t, v| t.recording.max_duration_secs = v as u32,
-    ));
+    );
+    crate::tools::zero_means(&row, "Never");
+    g.add(&row);
     rec.add(&g);
     let g = group("GIF", "GIFs are encoded with ffmpeg (palettegen)");
     g.add(&spin(
@@ -635,15 +669,17 @@ pub fn task_pages(
         |t| t.recording.gif_fps as f64,
         |t, v| t.recording.gif_fps = v as u32,
     ));
-    g.add(&spin(
+    let row = spin(
         s,
-        "Maximum GIF width (0 = original)",
+        "Maximum GIF width",
         0.0,
         4000.0,
         10.0,
         |t| t.recording.gif_width as f64,
         |t, v| t.recording.gif_width = v as u32,
-    ));
+    );
+    crate::tools::zero_means(&row, "Original");
+    g.add(&row);
     rec.add(&g);
 
     // Upload
@@ -731,7 +767,7 @@ pub fn task_pages(
     up.add(&g);
 
     // Tasks & destinations
-    let tasks = page("Tasks", "emblem-ok-symbolic");
+    let tasks = page("Tasks", "object-select-symbolic");
     let g = group("Destinations", "");
     for c in Category::ALL {
         g.add(&destination_row(s, *c));
@@ -943,7 +979,7 @@ pub fn open_app_settings(a: &App) {
     let initial = a.config.borrow().app.clone();
     let s: Shared<crate::config::ApplicationConfig> = Rc::new(RefCell::new(initial.clone()));
     let win = adw::PreferencesDialog::builder()
-        .title("Application settings")
+        .title("Preferences")
         .content_width(720)
         .content_height(680)
         .build();
@@ -1027,7 +1063,7 @@ pub fn open_app_settings(a: &App) {
     g.add(&open_cfg);
     paths.add(&g);
 
-    let capture = page("Capture", "camera-photo-symbolic");
+    let capture = page("Screen", "video-display-symbolic");
     let g = group(
         "Screen capture backend",
         &format!(
@@ -1076,8 +1112,8 @@ pub fn open_app_settings(a: &App) {
     ));
     capture.add(&g);
 
-    let upload = page("Upload", "send-to-symbolic");
-    let g = group("Network", "");
+    let upload = page("Network", "network-transmit-receive-symbolic");
+    let g = group("Connection", "");
     g.add(&entry(
         &s,
         "Proxy (e.g. socks5://127.0.0.1:9050)",

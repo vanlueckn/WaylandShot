@@ -54,17 +54,32 @@ fn thumb_key(t: &crate::task::TaskInfo) -> ThumbKey {
     }
 }
 
+/// Icon and label of a sidebar entry; entries that open a menu get a trailing arrow.
+fn sidebar_entry(label: &str, icon: &str, submenu: bool) -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    b.append(&gtk::Image::from_icon_name(icon));
+    let l = gtk::Label::builder()
+        .label(label)
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    b.append(&l);
+    if submenu {
+        let arrow = gtk::Image::from_icon_name("go-next-symbolic");
+        arrow.add_css_class("dim-label");
+        b.append(&arrow);
+    }
+    b
+}
+
 /// Popover with a vertical list of entries, rebuilt each time it opens (to reflect state).
 fn menu_button(
     label: &str,
     icon: &str,
     build: impl Fn(&gtk::Popover) -> gtk::Widget + 'static,
 ) -> gtk::MenuButton {
-    let content = adw::ButtonContent::builder()
-        .label(label)
-        .icon_name(icon)
-        .halign(gtk::Align::Start)
-        .build();
+    let content = sidebar_entry(label, icon, true);
     let popover = gtk::Popover::new();
     popover.set_position(gtk::PositionType::Right);
     popover.add_css_class("menu");
@@ -211,6 +226,69 @@ fn destinations_menu(p: &gtk::Popover) -> gtk::Widget {
     b.upcast()
 }
 
+fn section_heading(text: &str) -> gtk::Label {
+    let l = gtk::Label::builder().label(text).xalign(0.0).build();
+    l.add_css_class("heading");
+    l.add_css_class("dim-label");
+    l.add_css_class("sidebar-heading");
+    l
+}
+
+/// Primary menu: settings, history and about live here, the sidebar keeps the actions.
+fn primary_menu(win: &adw::ApplicationWindow) -> gtk::MenuButton {
+    let entries: [(&str, fn()); 8] = [
+        ("preferences", || {
+            crate::ui::settings::open_app_settings(&app())
+        }),
+        ("task-settings", || {
+            crate::ui::settings::open_task_settings(&app(), None)
+        }),
+        ("hotkeys", || crate::ui::hotkeys::open(&app())),
+        ("history", || crate::ui::history::open(&app(), false)),
+        ("image-history", || crate::ui::history::open(&app(), true)),
+        ("screenshots-folder", || {
+            app().run_job(Job::OpenScreenshotsFolder, vec![])
+        }),
+        ("donate", || {
+            crate::notify::open_url(crate::config::DONATE_URL)
+        }),
+        ("about", || about(&app())),
+    ];
+    for (name, f) in entries {
+        let action = gtk::gio::SimpleAction::new(name, None);
+        action.connect_activate(move |_, _| f());
+        win.add_action(&action);
+    }
+    if let Some(gtk_app) = win.application() {
+        gtk_app.set_accels_for_action("win.preferences", &["<Control>comma"]);
+        gtk_app.set_accels_for_action("win.history", &["<Control>h"]);
+    }
+    let menu = gtk::gio::Menu::new();
+    let settings = gtk::gio::Menu::new();
+    settings.append(Some("_Preferences"), Some("win.preferences"));
+    settings.append(Some("_Task Settings"), Some("win.task-settings"));
+    settings.append(Some("_Hotkeys"), Some("win.hotkeys"));
+    menu.append_section(None, &settings);
+    let open = gtk::gio::Menu::new();
+    open.append(Some("_History"), Some("win.history"));
+    open.append(Some("_Image History"), Some("win.image-history"));
+    open.append(Some("_Screenshots Folder"), Some("win.screenshots-folder"));
+    menu.append_section(None, &open);
+    let about = gtk::gio::Menu::new();
+    about.append(Some("_Support on Ko-fi"), Some("win.donate"));
+    about.append(
+        Some(&format!("_About {}", crate::config::APP_NAME)),
+        Some("win.about"),
+    );
+    menu.append_section(None, &about);
+    gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .menu_model(&menu)
+        .primary(true)
+        .tooltip_text("Main Menu")
+        .build()
+}
+
 fn sidebar(a: &App) -> gtk::Widget {
     let b = gtk::Box::new(gtk::Orientation::Vertical, 2);
     b.add_css_class("sidebar-menu");
@@ -218,6 +296,7 @@ fn sidebar(a: &App) -> gtk::Widget {
     b.set_margin_bottom(6);
     b.set_margin_start(6);
     b.set_margin_end(6);
+    b.append(&section_heading("Actions"));
     b.append(&menu_button(
         "Capture",
         "camera-photo-symbolic",
@@ -262,10 +341,10 @@ fn sidebar(a: &App) -> gtk::Widget {
         "applications-utilities-symbolic",
         jobs_menu(&["Tools"]),
     ));
-    b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    b.append(&section_heading("Defaults"));
     b.append(&menu_button(
         "After capture tasks",
-        "emblem-photos-symbolic",
+        "checkbox-checked-symbolic",
         |_| {
             let a = app();
             let cur = a.config.borrow().app.default_task.after_capture.clone();
@@ -287,7 +366,7 @@ fn sidebar(a: &App) -> gtk::Widget {
     ));
     b.append(&menu_button(
         "After upload tasks",
-        "emblem-shared-symbolic",
+        "document-send-symbolic",
         |_| {
             let a = app();
             let cur = a.config.borrow().app.default_task.after_upload.clone();
@@ -312,50 +391,6 @@ fn sidebar(a: &App) -> gtk::Widget {
         "network-server-symbolic",
         destinations_menu,
     ));
-    let simple = |label: &str, icon: &str, f: fn()| {
-        let content = adw::ButtonContent::builder()
-            .label(label)
-            .icon_name(icon)
-            .halign(gtk::Align::Start)
-            .build();
-        let btn = gtk::Button::builder().child(&content).build();
-        btn.add_css_class("flat");
-        btn.connect_clicked(move |_| f());
-        btn
-    };
-    b.append(&simple(
-        "Task settings…",
-        "preferences-system-symbolic",
-        || crate::ui::settings::open_task_settings(&app(), None),
-    ));
-    b.append(&simple(
-        "Application settings…",
-        "applications-system-symbolic",
-        || crate::ui::settings::open_app_settings(&app()),
-    ));
-    b.append(&simple(
-        "Hotkey settings…",
-        "preferences-desktop-keyboard-shortcuts-symbolic",
-        || crate::ui::hotkeys::open(&app()),
-    ));
-    b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    b.append(&simple(
-        "Screenshots folder…",
-        "folder-pictures-symbolic",
-        || app().run_job(Job::OpenScreenshotsFolder, vec![]),
-    ));
-    b.append(&simple(
-        "History…",
-        "document-open-recent-symbolic",
-        || crate::ui::history::open(&app(), false),
-    ));
-    b.append(&simple(
-        "Image history…",
-        "image-x-generic-symbolic",
-        || crate::ui::history::open(&app(), true),
-    ));
-    b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    b.append(&simple("About…", "help-about-symbolic", || about(&app())));
     let _ = a;
     gtk::ScrolledWindow::builder()
         .child(&b)
@@ -373,7 +408,10 @@ fn about(_a: &App) {
             "Screen capture, file sharing and productivity tool for Wayland, inspired by ShareX.",
         )
         .license_type(gtk::License::MitX11)
+        .website(crate::config::WEBSITE_URL)
+        .issue_url(crate::config::ISSUES_URL)
         .build();
+    about.add_link("Support on Ko-fi", crate::config::DONATE_URL);
     about.present(crate::ui::parent_window().as_ref());
 }
 
@@ -751,6 +789,67 @@ fn build_card(task: &TaskRef) -> Card {
     card
 }
 
+/// Capture a region with the main window hidden, then show the window again.
+fn capture_region_hiding_window() {
+    let a = app();
+    let win = a.main_window.borrow().as_ref().and_then(|w| w.upgrade());
+    if let Some(w) = &win {
+        w.set_visible(false);
+    }
+    let win = win.map(|w| w.downgrade());
+    // Give the compositor time to hide the window before freezing the screen.
+    glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
+        let settings = app().config.borrow().task_settings_for(None);
+        crate::task::glib_spawn(async move {
+            crate::jobs::run(Job::RectangleRegion, settings, vec![]).await;
+            // Bring the window back once the capture is done or was cancelled.
+            if let Some(w) = win.and_then(|w| w.upgrade()) {
+                w.present();
+            }
+        });
+    });
+}
+
+/// Whether "Clear finished tasks" has anything to remove.
+fn has_finished_tasks() -> bool {
+    app().tasks.borrow().iter().any(|t| {
+        matches!(
+            t.borrow().status,
+            TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Stopped
+        )
+    })
+}
+
+/// Empty state with the two things people come here for.
+fn empty_page() -> adw::StatusPage {
+    let capture = gtk::Button::builder()
+        .label("Capture Region")
+        .halign(gtk::Align::Center)
+        .build();
+    capture.add_css_class("pill");
+    capture.add_css_class("suggested-action");
+    capture.connect_clicked(|_| capture_region_hiding_window());
+    let upload = gtk::Button::builder()
+        .label("Upload File…")
+        .halign(gtk::Align::Center)
+        .build();
+    upload.add_css_class("pill");
+    upload.connect_clicked(|_| app().run_job(Job::FileUpload, vec![]));
+    let buttons = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    buttons.set_halign(gtk::Align::Center);
+    buttons.set_homogeneous(true);
+    buttons.append(&capture);
+    buttons.append(&upload);
+    adw::StatusPage::builder()
+        .icon_name(crate::config::app_icon_name())
+        .title("No Captures Yet")
+        .description(
+            "Capture from here, the tray icon or your hotkeys. Drop files anywhere in this window to upload them.",
+        )
+        .child(&buttons)
+        .build()
+}
+
 pub fn build(a: &App) -> adw::ApplicationWindow {
     let win = adw::ApplicationWindow::builder()
         .application(&a.gtk)
@@ -778,11 +877,10 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
         cards.borrow_mut().insert(t.borrow().id, c);
     }
 
-    let empty = adw::StatusPage::builder()
-        .icon_name(crate::config::app_icon_name())
-        .title(crate::config::APP_NAME)
-        .description("Capture with the menu on the left, the tray icon or your hotkeys.\nDrop files here to upload them.")
-        .build();
+    let empty = empty_page();
+    let clear = gtk::Button::from_icon_name("edit-clear-all-symbolic");
+    clear.set_tooltip_text(Some("Clear finished tasks"));
+    clear.set_sensitive(has_finished_tasks());
     let stack = gtk::Stack::new();
     stack.add_named(&empty, Some("empty"));
     stack.add_named(
@@ -808,12 +906,16 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
         let flow = flow.downgrade();
         let stack = stack.downgrade();
         let cards = Rc::downgrade(&cards);
+        let clear = clear.downgrade();
         a.on_task(move |t, is_new| {
             let (Some(flow), Some(stack), Some(cards)) =
                 (flow.upgrade(), stack.upgrade(), cards.upgrade())
             else {
                 return false;
             };
+            if let Some(c) = clear.upgrade() {
+                c.set_sensitive(has_finished_tasks());
+            }
             let id = t.borrow().id;
             if is_new {
                 let c = build_card(t);
@@ -831,12 +933,16 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
         let flow = flow.downgrade();
         let stack = stack.downgrade();
         let cards = Rc::downgrade(&cards);
+        let clear = clear.downgrade();
         a.on_history_changed(move || {
             let (Some(flow), Some(stack), Some(cards)) =
                 (flow.upgrade(), stack.upgrade(), cards.upgrade())
             else {
                 return false;
             };
+            if let Some(c) = clear.upgrade() {
+                c.set_sensitive(has_finished_tasks());
+            }
             let live: Vec<u64> = app().tasks.borrow().iter().map(|t| t.borrow().id).collect();
             let mut cards = cards.borrow_mut();
             cards.retain(|id, c| {
@@ -886,7 +992,7 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
     let toggle = gtk::ToggleButton::builder()
         .icon_name("sidebar-show-symbolic")
         .active(true)
-        .tooltip_text("Toggle menu")
+        .tooltip_text("Show actions")
         .build();
     toggle
         .bind_property("active", &split, "show-sidebar")
@@ -895,28 +1001,8 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
     header.pack_start(&toggle);
     let capture = gtk::Button::from_icon_name("camera-photo-symbolic");
     capture.set_tooltip_text(Some("Capture region"));
-    capture.connect_clicked(|_| {
-        let a = app();
-        let win = a.main_window.borrow().as_ref().and_then(|w| w.upgrade());
-        if let Some(w) = &win {
-            w.set_visible(false);
-        }
-        let win = win.map(|w| w.downgrade());
-        // Give the compositor time to hide the window before freezing the screen.
-        glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
-            let settings = app().config.borrow().task_settings_for(None);
-            crate::task::glib_spawn(async move {
-                crate::jobs::run(Job::RectangleRegion, settings, vec![]).await;
-                // Bring the window back once the capture is done or was cancelled.
-                if let Some(w) = win.and_then(|w| w.upgrade()) {
-                    w.present();
-                }
-            });
-        });
-    });
+    capture.connect_clicked(|_| capture_region_hiding_window());
     header.pack_start(&capture);
-    let clear = gtk::Button::from_icon_name("edit-clear-all-symbolic");
-    clear.set_tooltip_text(Some("Clear finished tasks"));
     clear.connect_clicked(|_| {
         let a = app();
         a.tasks.borrow_mut().retain(|t| {
@@ -927,6 +1013,7 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
         });
         a.history_changed();
     });
+    header.pack_end(&primary_menu(&win));
     header.pack_end(&clear);
 
     let view = adw::ToolbarView::new();

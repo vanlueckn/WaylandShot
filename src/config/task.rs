@@ -73,8 +73,8 @@ pub struct Destinations {
 impl Default for Destinations {
     fn default() -> Self {
         Self {
-            image: "imgur".into(),
-            text: "pastebin".into(),
+            image: "catbox".into(),
+            text: "dpaste".into(),
             file: "catbox".into(),
             url_shortener: "isgd".into(),
             url_sharing: "email".into(),

@@ -454,17 +454,28 @@ pub async fn process_image(
     }
 
     if ac.upload_image_to_host {
-        if ac.show_before_upload_window
-            && !crate::ui::dialogs::before_upload(&a, &upload_name, Some(&img)).await
-        {
-            return finish_local(&task, &settings, file_path);
-        }
         // An action may have turned the image into something else (e.g. a PDF).
         let category = if mime.starts_with("image/") {
             Category::Image
         } else {
             Category::File
         };
+        if ac.show_before_upload_window {
+            let (dest, eff_cat) = destination(&settings, category);
+            let (host, will_fail) = {
+                let cfg = a.config.borrow();
+                let sec = secondaries_for(&cfg, eff_cat);
+                (
+                    host_name(&dest, &cfg.uploaders),
+                    upload_bound_to_fail(&dest, &cfg.uploaders, &sec),
+                )
+            };
+            if !crate::ui::dialogs::before_upload(&a, &upload_name, &host, will_fail, Some(&img))
+                .await
+            {
+                return finish_local(&task, &settings, file_path);
+            }
+        }
         let result = upload_with_task(
             &task,
             &settings,
@@ -654,6 +665,42 @@ fn destination(settings: &TaskSettings, category: Category) -> (String, Category
     }
 }
 
+/// Secondary destinations configured for `category` (empty entries dropped), or none when
+/// secondary uploaders are turned off.
+fn secondaries_for(cfg: &crate::config::Config, category: Category) -> Vec<String> {
+    if !cfg.app.use_secondary_uploaders {
+        return Vec::new();
+    }
+    let list = match category {
+        Category::Image => &cfg.app.secondary_image_uploaders,
+        Category::Text => &cfg.app.secondary_text_uploaders,
+        Category::File => &cfg.app.secondary_file_uploaders,
+        _ => return Vec::new(),
+    };
+    list.iter()
+        .filter(|s| !s.trim().is_empty())
+        .cloned()
+        .collect()
+}
+
+/// An upload to `dest` is bound to fail: the host is missing its settings and no secondary
+/// destination can take over. Unknown destinations are not reported here; the upload says
+/// so itself.
+fn upload_bound_to_fail(dest: &str, uploaders: &UploadersConfig, secondaries: &[String]) -> bool {
+    let configured = upload::resolve(dest, uploaders).is_none_or(|r| {
+        let s = r.service();
+        s.is_configured(&uploaders.service(s.id()))
+    });
+    // A secondary that is the destination itself is dropped later (dedup), so it cannot help.
+    !configured && secondaries.iter().all(|s| s == dest)
+}
+
+/// Display name of the host that `settings` upload `category` to, e.g. "Catbox".
+pub fn host_label(settings: &TaskSettings, category: Category) -> String {
+    let (dest, _) = destination(settings, category);
+    host_name(&dest, &app().config.borrow().uploaders)
+}
+
 fn host_name(id: &str, cfg: &UploadersConfig) -> String {
     upload::resolve(id, cfg)
         .map(|r| r.service().name().to_string())
@@ -671,19 +718,16 @@ async fn upload_with_task(
     let (dest, eff_cat) = destination(settings, category);
     let (uploaders, retries, secondaries) = {
         let cfg = a.config.borrow();
-        let sec = if cfg.app.use_secondary_uploaders {
-            match eff_cat {
-                Category::Image => cfg.app.secondary_image_uploaders.clone(),
-                Category::Text => cfg.app.secondary_text_uploaders.clone(),
-                Category::File => cfg.app.secondary_file_uploaders.clone(),
-                _ => Vec::new(),
-            }
-        } else {
-            Vec::new()
-        };
+        let sec = secondaries_for(&cfg, eff_cat);
         (cfg.uploaders.clone(), cfg.app.retry_upload_count, sec)
     };
     let host = host_name(&dest, &uploaders);
+    // Fail with a pointer to the fix instead of the service's own low-level error (and
+    // without retrying) when the destination is missing its settings and nothing else can
+    // take over.
+    if upload_bound_to_fail(&dest, &uploaders, &secondaries) {
+        bail!("{host} is not set up yet. Set it up in Destinations, or pick another host.");
+    }
     // Progress reporting from the worker thread, throttled to changes of at least 1% or
     // 100 ms so the main loop is not flooded.
     let (ptx, prx) = async_channel::unbounded::<f64>();
@@ -725,7 +769,7 @@ async fn upload_with_task(
         });
     }
     let mut destinations = vec![dest];
-    destinations.extend(secondaries.into_iter().filter(|s| !s.is_empty()));
+    destinations.extend(secondaries);
     destinations.dedup();
 
     let (result, changes) = blocking(move || {

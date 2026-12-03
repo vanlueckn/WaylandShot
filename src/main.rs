@@ -37,7 +37,9 @@ fn print_help() {
     println!("  shorten <url>           shorten a URL");
     println!("  import <file.sxcu…>     import ShareX custom uploaders");
     println!("  workflow <index|name>   run a configured workflow (hotkey)");
-    println!("  hotkeys --print <hyprland|sway|niri>  print compositor key bindings");
+    println!(
+        "  hotkeys --print <hyprland|hyprland-lua|sway|i3|niri>  print compositor key bindings"
+    );
     println!("  --quit                  exit the running instance");
     let mut cat = "";
     for j in Job::ALL {

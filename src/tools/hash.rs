@@ -230,6 +230,11 @@ impl Ui {
             .filter_map(|(i, p)| p.clone().map(|p| (i, p)))
             .collect();
         if jobs.is_empty() {
+            // A running job was cancelled above; its future returns without cleaning up.
+            self.progress.set_visible(false);
+            self.cancel_btn.set_visible(false);
+            self.compute.set_sensitive(false);
+            self.status.set_text("");
             return;
         }
         let algo = self.selected_algo();
@@ -463,6 +468,8 @@ pub fn open_hash_checker(app: &adw::Application, file: Option<PathBuf>) {
     let compute = gtk::Button::builder()
         .label("Compute")
         .css_classes(["suggested-action"])
+        // Enabled once a file is chosen (hashing then runs and re-enables it).
+        .sensitive(false)
         .build();
     let cancel_btn = gtk::Button::builder()
         .label("Cancel")
@@ -473,10 +480,15 @@ pub fn open_hash_checker(app: &adw::Application, file: Option<PathBuf>) {
         .hexpand(true)
         .valign(gtk::Align::Center)
         .build();
+    header.pack_end(&compute);
     let run = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    run.append(&compute);
     run.append(&cancel_btn);
     run.append(&progress);
+    // Only takes up space while a hash is running.
+    progress
+        .bind_property("visible", &run, "visible")
+        .sync_create()
+        .build();
 
     let result = hash_entry();
     let result2 = hash_entry();

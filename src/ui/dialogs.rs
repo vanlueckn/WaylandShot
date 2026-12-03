@@ -23,11 +23,12 @@ fn picture_for(img: &RgbaImage, max: i32) -> gtk::Picture {
 
 /// ShareX "Quick task menu": choose what to do with the capture.
 pub async fn quick_task_menu(app: &App) -> Option<AfterCaptureTasks> {
-    let (win, view, _) = tool_window(&app.gtk, "What to do with the capture?", 360, 420);
+    let (win, view, _) = tool_window(&app.gtk, "What to do with the capture?", 360, 580);
     let (tx, rx) = async_channel::bounded::<Option<AfterCaptureTasks>>(1);
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
+    list.set_valign(gtk::Align::Start);
     let presets: Vec<(&str, &str, Vec<&str>)> = vec![
         ("Save", "document-save-symbolic", vec!["save_image_to_file"]),
         (
@@ -36,12 +37,12 @@ pub async fn quick_task_menu(app: &App) -> Option<AfterCaptureTasks> {
             vec!["copy_image_to_clipboard"],
         ),
         (
-            "Save, copy",
-            "edit-paste-symbolic",
+            "Save and copy",
+            "document-save-as-symbolic",
             vec!["save_image_to_file", "copy_image_to_clipboard"],
         ),
         (
-            "Upload",
+            "Save and upload",
             "send-to-symbolic",
             vec!["save_image_to_file", "upload_image_to_host"],
         ),
@@ -71,12 +72,19 @@ pub async fn quick_task_menu(app: &App) -> Option<AfterCaptureTasks> {
         ),
         ("Scan QR code", "view-grid-symbolic", vec!["scan_qr_code"]),
     ];
-    for (label, icon, flags) in presets {
+    let mut rows = Vec::new();
+    for (n, (label, icon, flags)) in presets.into_iter().enumerate() {
         let row = adw::ActionRow::builder()
             .title(label)
             .activatable(true)
             .build();
         row.add_prefix(&gtk::Image::from_icon_name(icon));
+        // Number keys pick a row directly.
+        let key = gtk::Label::new(Some(&(n + 1).to_string()));
+        key.add_css_class("dim-label");
+        key.add_css_class("numeric");
+        row.add_suffix(&key);
+        rows.push(row.clone());
         let tx = tx.clone();
         let w = win.downgrade();
         row.connect_activated(move |_| {
@@ -103,6 +111,18 @@ pub async fn quick_task_menu(app: &App) -> Option<AfterCaptureTasks> {
     list.set_margin_top(12);
     list.set_margin_bottom(12);
     view.set_content(Some(&scroll));
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        let n = key.to_unicode().and_then(|c| c.to_digit(10)).unwrap_or(0) as usize;
+        match n.checked_sub(1).and_then(|i| rows.get(i)) {
+            Some(row) => {
+                WidgetExt::activate(row);
+                glib::Propagation::Stop
+            }
+            None => glib::Propagation::Proceed,
+        }
+    });
+    win.add_controller(keys);
     win.connect_close_request(move |_| {
         let _ = tx.try_send(None);
         glib::Propagation::Proceed
@@ -162,7 +182,9 @@ pub async fn after_capture_window(
     for (id, c) in checks1.borrow().iter() {
         if *id == "show_after_capture_window" {
             c.set_active(false);
-            c.set_sensitive(false);
+            if let Some(row) = c.ancestor(adw::ActionRow::static_type()) {
+                row.set_visible(false);
+            }
         }
     }
     page.add(&g1);
@@ -196,25 +218,58 @@ pub async fn after_capture_window(
     rx.recv().await.ok().flatten()
 }
 
-/// Confirm an upload (ShareX "Before upload" window).
-pub async fn before_upload(_app: &App, name: &str, img: Option<&RgbaImage>) -> bool {
-    let dialog = adw::AlertDialog::new(
-        Some("Upload?"),
-        Some(&format!("Upload \"{name}\" to the configured destination?")),
-    );
+/// Confirm an upload (ShareX "Before upload" window). `host` is the destination's display
+/// name. When the upload is bound to fail (the host is not set up and nothing else can take
+/// over), the dialog offers to open Destinations instead of uploading.
+pub async fn before_upload(
+    app: &App,
+    name: &str,
+    host: &str,
+    will_fail: bool,
+    img: Option<&RgbaImage>,
+) -> bool {
+    let (heading, body) = if !will_fail {
+        (
+            "Upload?".to_string(),
+            format!("Upload \"{name}\" to {host}?"),
+        )
+    } else {
+        (
+            format!("{host} Is Not Set Up"),
+            format!("Uploading \"{name}\" will fail until {host} is set up in Destinations."),
+        )
+    };
+    let dialog = adw::AlertDialog::new(Some(&heading), Some(&body));
     if let Some(img) = img {
         dialog.set_extra_child(Some(&picture_for(img, 320)));
     }
-    dialog.add_responses(&[("cancel", "Cancel"), ("upload", "Upload")]);
-    dialog.set_response_appearance("upload", adw::ResponseAppearance::Suggested);
-    dialog.set_default_response(Some("upload"));
+    if !will_fail {
+        dialog.add_responses(&[("cancel", "Cancel"), ("upload", "Upload")]);
+        dialog.set_response_appearance("upload", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("upload"));
+    } else {
+        dialog.add_responses(&[("cancel", "Cancel"), ("setup", "Open Destinations")]);
+        dialog.set_response_appearance("setup", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("setup"));
+    }
     dialog.set_close_response("cancel");
-    dialog.choose_future(parent_window().as_ref()).await == "upload"
+    match dialog
+        .choose_future(parent_window().as_ref())
+        .await
+        .as_str()
+    {
+        "upload" => true,
+        "setup" => {
+            crate::ui::destinations::open(app);
+            false
+        }
+        _ => false,
+    }
 }
 
 /// ShareX "After upload" window: links with copy/open buttons and QR code.
 pub fn after_upload_window(app: &App, r: &UploadResult, file: Option<&Path>) {
-    let (win, view, _) = tool_window(&app.gtk, "Upload completed", 560, 460);
+    let (win, view, _) = tool_window(&app.gtk, "Upload completed", 560, 640);
     let page = adw::PreferencesPage::new();
     let group = adw::PreferencesGroup::builder().title("Links").build();
     let mut entries: Vec<(&str, String)> = vec![
@@ -239,8 +294,11 @@ pub fn after_upload_window(app: &App, r: &UploadResult, file: Option<&Path>) {
         copy.add_css_class("flat");
         copy.set_tooltip_text(Some("Copy"));
         let v = value.clone();
-        copy.connect_clicked(move |_| crate::clipboard::set_text(&v));
-        let open = gtk::Button::from_icon_name("external-link-symbolic");
+        copy.connect_clicked(move |b| {
+            crate::clipboard::set_text(&v);
+            copied_feedback(b);
+        });
+        let open = gtk::Button::from_icon_name("adw-external-link-symbolic");
         open.set_valign(gtk::Align::Center);
         open.add_css_class("flat");
         open.set_tooltip_text(Some("Open"));
@@ -270,6 +328,19 @@ pub fn after_upload_window(app: &App, r: &UploadResult, file: Option<&Path>) {
     }
     view.set_content(Some(&page));
     win.present();
+}
+
+/// Briefly turn a copy button into a check mark, so the click visibly did something.
+pub fn copied_feedback(b: &gtk::Button) {
+    b.set_icon_name("object-select-symbolic");
+    b.set_tooltip_text(Some("Copied"));
+    let w = b.downgrade();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+        if let Some(b) = w.upgrade() {
+            b.set_icon_name("edit-copy-symbolic");
+            b.set_tooltip_text(Some("Copy"));
+        }
+    });
 }
 
 fn qr_image(text: &str) -> anyhow::Result<RgbaImage> {
@@ -366,43 +437,104 @@ pub async fn open_folder_dialog(_app: &App, title: &str) -> Option<PathBuf> {
 }
 
 /// Ask for text (single line or multi-line).
-pub async fn text_input(app: &App, title: &str, initial: &str, multiline: bool) -> Option<String> {
-    let (win, view, header) = tool_window(&app.gtk, title, 520, if multiline { 420 } else { 140 });
+/// Ask for a text (`multiline`) or a single line. `action` labels the confirm button and
+/// `field` names the single-line field. Returns `None` when the window is closed.
+/// `subtitle` names where the text goes (empty for none). In the multi-line variant `field` is
+/// the placeholder shown while the text is empty.
+pub async fn text_input(
+    app: &App,
+    title: &str,
+    subtitle: &str,
+    action: &str,
+    field: &str,
+    initial: &str,
+    multiline: bool,
+) -> Option<String> {
+    let (win, view, header) = tool_window(&app.gtk, title, 520, if multiline { 420 } else { 120 });
+    if !subtitle.is_empty() {
+        header.set_title_widget(Some(&adw::WindowTitle::new(title, subtitle)));
+    }
     let (tx, rx) = async_channel::bounded::<Option<String>>(1);
-    let ok = gtk::Button::with_label(if multiline { "Upload" } else { "OK" });
+    let ok = gtk::Button::with_label(action);
     ok.add_css_class("suggested-action");
+    ok.set_sensitive(!initial.trim().is_empty());
     header.pack_end(&ok);
 
     let get_text: Rc<dyn Fn() -> String> = if multiline {
         let tv = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .monospace(true)
-            .top_margin(8)
-            .left_margin(8)
-            .right_margin(8)
+            .top_margin(12)
+            .bottom_margin(12)
+            .left_margin(12)
+            .right_margin(12)
             .build();
         tv.buffer().set_text(initial);
+        // GtkTextView has no placeholder of its own.
+        let placeholder = gtk::Label::builder()
+            .label(field)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .margin_start(12)
+            .margin_top(12)
+            .can_target(false)
+            .visible(initial.is_empty())
+            .build();
+        placeholder.add_css_class("dim-label");
+        let okc = ok.downgrade();
+        let ph = placeholder.downgrade();
+        tv.buffer().connect_changed(move |b| {
+            // Same rule as the initial state: whitespace alone is nothing to upload.
+            let text = b.text(&b.start_iter(), &b.end_iter(), false);
+            if let Some(ok) = okc.upgrade() {
+                ok.set_sensitive(!text.trim().is_empty());
+            }
+            if let Some(ph) = ph.upgrade() {
+                ph.set_visible(text.is_empty());
+            }
+        });
         let sc = gtk::ScrolledWindow::builder()
             .child(&tv)
             .vexpand(true)
             .build();
-        view.set_content(Some(&sc));
+        let overlay = gtk::Overlay::builder().child(&sc).build();
+        overlay.add_overlay(&placeholder);
+        view.set_content(Some(&overlay));
+        tv.grab_focus();
         Rc::new(move || {
             let b = tv.buffer();
             b.text(&b.start_iter(), &b.end_iter(), false).to_string()
         })
     } else {
-        let entry = gtk::Entry::builder()
-            .text(initial)
-            .activates_default(true)
+        let entry = adw::EntryRow::builder().title(field).text(initial).build();
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .valign(gtk::Align::Start)
+            .build();
+        list.add_css_class("boxed-list");
+        list.append(&entry);
+        let clamp = adw::Clamp::builder()
+            .maximum_size(600)
             .margin_start(12)
             .margin_end(12)
             .margin_top(12)
             .margin_bottom(12)
+            .child(&list)
             .build();
-        view.set_content(Some(&entry));
+        view.set_content(Some(&clamp));
+        let okc = ok.downgrade();
+        entry.connect_changed(move |e| {
+            if let Some(ok) = okc.upgrade() {
+                ok.set_sensitive(!e.text().trim().is_empty());
+            }
+        });
         let okc = ok.clone();
-        entry.connect_activate(move |_| okc.emit_clicked());
+        entry.connect_entry_activated(move |_| {
+            if okc.is_sensitive() {
+                okc.emit_clicked();
+            }
+        });
+        entry.grab_focus();
         Rc::new(move || entry.text().to_string())
     };
     {
@@ -425,12 +557,14 @@ pub async fn text_input(app: &App, title: &str, initial: &str, multiline: bool) 
 
 /// ShareX "Drag and drop upload" window.
 pub fn drop_window(app: &App, settings: TaskSettings) {
-    let (win, view, _) = tool_window(&app.gtk, "Drop files to upload", 300, 260);
+    let (win, view, _) = tool_window(&app.gtk, "Drop files to upload", 340, 320);
     let status = adw::StatusPage::builder()
         .icon_name("folder-download-symbolic")
-        .title("Drop here")
+        .title("Drop Here")
         .description("Files, images, text or URLs")
         .build();
+    // The full-size status page does not fit a window this small.
+    status.add_css_class("compact");
     view.set_content(Some(&status));
     let target = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
     target.set_types(&[
@@ -488,6 +622,8 @@ pub fn scrolling_controls(app: &App, auto: bool) -> (Rc<Cell<bool>>, gtk::Window
         .decorated(false)
         .build();
     if gtk4_layer_shell::is_supported() {
+        // Transparent window; the rounded bar inside carries the background.
+        win.add_css_class("ws-floating-toolbar");
         win.init_layer_shell();
         win.set_layer(Layer::Overlay);
         win.set_namespace(Some("waylandshot-scrolling"));
@@ -498,11 +634,9 @@ pub fn scrolling_controls(app: &App, auto: bool) -> (Rc<Cell<bool>>, gtk::Window
         win.set_title(Some("WaylandShot scrolling capture"));
         win.set_resizable(false);
     }
-    let bx = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    bx.set_margin_start(10);
-    bx.set_margin_end(10);
-    bx.set_margin_top(6);
-    bx.set_margin_bottom(6);
+    let bx = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    bx.add_css_class("osd");
+    bx.add_css_class("ws-floating-bar");
     bx.append(&gtk::Label::new(Some(if auto {
         "Scrolling capture…"
     } else {
@@ -607,6 +741,7 @@ pub fn category_icon(c: Category) -> &'static str {
         Category::Image => "image-x-generic-symbolic",
         Category::Text => "text-x-generic-symbolic",
         Category::File => "folder-documents-symbolic",
-        Category::UrlShortener | Category::UrlSharing => "web-browser-symbolic",
+        Category::UrlShortener => "insert-link-symbolic",
+        Category::UrlSharing => "mail-forward-symbolic",
     }
 }

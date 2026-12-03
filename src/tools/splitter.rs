@@ -195,6 +195,9 @@ struct Ui {
     status: gtk::Label,
     outdir: adw::EntryRow,
     title: adw::WindowTitle,
+    /// "empty" until an image is loaded, then "image".
+    preview: gtk::Stack,
+    run: gtk::Button,
 }
 
 /// Open the splitter window.
@@ -226,6 +229,12 @@ pub fn open_splitter(app: &impl IsA<gtk::Application>, file: Option<PathBuf>) {
             .build(),
         outdir: adw::EntryRow::builder().title("Output folder").build(),
         title: title.clone(),
+        preview: gtk::Stack::new(),
+        run: gtk::Button::builder()
+            .label("Split")
+            .css_classes(["suggested-action"])
+            .sensitive(false)
+            .build(),
     });
 
     let header = adw::HeaderBar::new();
@@ -234,10 +243,7 @@ pub fn open_splitter(app: &impl IsA<gtk::Application>, file: Option<PathBuf>) {
         .icon_name("document-open-symbolic")
         .tooltip_text("Open image")
         .build();
-    let run = gtk::Button::builder()
-        .label("Split")
-        .css_classes(["suggested-action"])
-        .build();
+    let run = ui.run.clone();
     header.pack_start(&open);
     header.pack_end(&run);
 
@@ -301,7 +307,29 @@ pub fn open_splitter(app: &impl IsA<gtk::Application>, file: Option<PathBuf>) {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build(),
     );
-    body.append(&frame);
+    let open_big = gtk::Button::builder()
+        .label("Open Image…")
+        .halign(gtk::Align::Center)
+        .css_classes(["pill", "suggested-action"])
+        .build();
+    {
+        let open = open.downgrade();
+        open_big.connect_clicked(move |_| {
+            if let Some(o) = open.upgrade() {
+                o.emit_clicked();
+            }
+        });
+    }
+    let empty = adw::StatusPage::builder()
+        .icon_name("image-x-generic-symbolic")
+        .title("No Image")
+        .description("Open an image to split it into tiles.")
+        .child(&open_big)
+        .hexpand(true)
+        .build();
+    ui.preview.add_named(&empty, Some("empty"));
+    ui.preview.add_named(&frame, Some("image"));
+    body.append(&ui.preview);
     let tv = adw::ToolbarView::new();
     tv.add_top_bar(&header);
     tv.set_content(Some(&body));
@@ -502,6 +530,8 @@ fn loaded(ui: &Rc<Ui>, path: PathBuf, res: Result<(RgbaImage, Option<RgbaImage>)
             *ui.img.borrow_mut() = Some(Arc::new(img));
             *ui.file.borrow_mut() = Some(path);
             update_status(ui);
+            ui.preview.set_visible_child_name("image");
+            ui.run.set_sensitive(true);
             ui.area.queue_draw();
         }
         Err(e) => ui
