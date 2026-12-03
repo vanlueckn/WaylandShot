@@ -145,10 +145,26 @@ fn destination_row(s: &Shared<TaskSettings>, cat: Category) -> adw::ComboRow {
     }
     let s = s.clone();
     let ids: Vec<String> = list.into_iter().map(|(id, _)| id).collect();
+    let mark = |r: &adw::ComboRow, id: &str| {
+        let a = app();
+        let config = a.config.borrow();
+        let cfg = &config.uploaders;
+        let ok = crate::upload::resolve(id, cfg).is_none_or(|res| {
+            let svc = res.service();
+            svc.is_configured(&cfg.service(svc.id()))
+        });
+        r.set_subtitle(if ok {
+            ""
+        } else {
+            "Not configured – set it up in Destinations"
+        });
+    };
+    mark(&row, &current);
     row.connect_selected_notify(move |r| {
         let Some(id) = ids.get(r.selected() as usize).cloned() else {
             return;
         };
+        mark(r, &id);
         let d = &mut s.borrow_mut().destinations;
         match cat {
             Category::Image => d.image = id,

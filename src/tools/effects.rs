@@ -1779,6 +1779,8 @@ mod ui {
 
         // header
         let header = adw::HeaderBar::new();
+        // Cancel and Apply close the dialog; a separate close button would be a third way out.
+        header.set_show_end_title_buttons(false);
         let cancel = gtk::Button::with_label("Cancel");
         header.pack_start(&cancel);
         header.pack_end(&apply_btn);

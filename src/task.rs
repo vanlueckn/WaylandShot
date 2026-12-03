@@ -454,17 +454,28 @@ pub async fn process_image(
     }
 
     if ac.upload_image_to_host {
-        if ac.show_before_upload_window
-            && !crate::ui::dialogs::before_upload(&a, &upload_name, Some(&img)).await
-        {
-            return finish_local(&task, &settings, file_path);
-        }
         // An action may have turned the image into something else (e.g. a PDF).
         let category = if mime.starts_with("image/") {
             Category::Image
         } else {
             Category::File
         };
+        if ac.show_before_upload_window {
+            let (dest, _) = destination(&settings, category);
+            let (host, configured) = {
+                let cfg = a.config.borrow();
+                let configured = upload::resolve(&dest, &cfg.uploaders).is_some_and(|r| {
+                    let s = r.service();
+                    s.is_configured(&cfg.uploaders.service(s.id()))
+                });
+                (host_name(&dest, &cfg.uploaders), configured)
+            };
+            if !crate::ui::dialogs::before_upload(&a, &upload_name, &host, configured, Some(&img))
+                .await
+            {
+                return finish_local(&task, &settings, file_path);
+            }
+        }
         let result = upload_with_task(
             &task,
             &settings,

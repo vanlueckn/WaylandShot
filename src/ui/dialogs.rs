@@ -37,12 +37,12 @@ pub async fn quick_task_menu(app: &App) -> Option<AfterCaptureTasks> {
             vec!["copy_image_to_clipboard"],
         ),
         (
-            "Save, copy",
-            "edit-paste-symbolic",
+            "Save and copy",
+            "edit-copy-symbolic",
             vec!["save_image_to_file", "copy_image_to_clipboard"],
         ),
         (
-            "Upload",
+            "Save and upload",
             "send-to-symbolic",
             vec!["save_image_to_file", "upload_image_to_host"],
         ),
@@ -72,12 +72,19 @@ pub async fn quick_task_menu(app: &App) -> Option<AfterCaptureTasks> {
         ),
         ("Scan QR code", "view-grid-symbolic", vec!["scan_qr_code"]),
     ];
-    for (label, icon, flags) in presets {
+    let mut rows = Vec::new();
+    for (n, (label, icon, flags)) in presets.into_iter().enumerate() {
         let row = adw::ActionRow::builder()
             .title(label)
             .activatable(true)
             .build();
         row.add_prefix(&gtk::Image::from_icon_name(icon));
+        // Number keys pick a row directly.
+        let key = gtk::Label::new(Some(&(n + 1).to_string()));
+        key.add_css_class("dim-label");
+        key.add_css_class("numeric");
+        row.add_suffix(&key);
+        rows.push(row.clone());
         let tx = tx.clone();
         let w = win.downgrade();
         row.connect_activated(move |_| {
@@ -104,6 +111,18 @@ pub async fn quick_task_menu(app: &App) -> Option<AfterCaptureTasks> {
     list.set_margin_top(12);
     list.set_margin_bottom(12);
     view.set_content(Some(&scroll));
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        let n = key.to_unicode().and_then(|c| c.to_digit(10)).unwrap_or(0) as usize;
+        match n.checked_sub(1).and_then(|i| rows.get(i)) {
+            Some(row) => {
+                WidgetExt::activate(row);
+                glib::Propagation::Stop
+            }
+            None => glib::Propagation::Proceed,
+        }
+    });
+    win.add_controller(keys);
     win.connect_close_request(move |_| {
         let _ = tx.try_send(None);
         glib::Propagation::Proceed
@@ -163,7 +182,9 @@ pub async fn after_capture_window(
     for (id, c) in checks1.borrow().iter() {
         if *id == "show_after_capture_window" {
             c.set_active(false);
-            c.set_sensitive(false);
+            if let Some(row) = c.ancestor(adw::ActionRow::static_type()) {
+                row.set_visible(false);
+            }
         }
     }
     page.add(&g1);
@@ -197,20 +218,56 @@ pub async fn after_capture_window(
     rx.recv().await.ok().flatten()
 }
 
-/// Confirm an upload (ShareX "Before upload" window).
-pub async fn before_upload(_app: &App, name: &str, img: Option<&RgbaImage>) -> bool {
-    let dialog = adw::AlertDialog::new(
-        Some("Upload?"),
-        Some(&format!("Upload \"{name}\" to the configured destination?")),
-    );
+/// Confirm an upload (ShareX "Before upload" window). `host` is the destination's display
+/// name; when it is not set up yet, the dialog offers to open Destinations instead.
+pub async fn before_upload(
+    app: &App,
+    name: &str,
+    host: &str,
+    configured: bool,
+    img: Option<&RgbaImage>,
+) -> bool {
+    let (heading, body) = if configured {
+        (
+            "Upload?".to_string(),
+            format!("Upload \"{name}\" to {host}?"),
+        )
+    } else {
+        (
+            format!("{host} Is Not Set Up"),
+            format!("Uploading \"{name}\" will fail until {host} is set up in Destinations."),
+        )
+    };
+    let dialog = adw::AlertDialog::new(Some(&heading), Some(&body));
     if let Some(img) = img {
         dialog.set_extra_child(Some(&picture_for(img, 320)));
     }
-    dialog.add_responses(&[("cancel", "Cancel"), ("upload", "Upload")]);
-    dialog.set_response_appearance("upload", adw::ResponseAppearance::Suggested);
-    dialog.set_default_response(Some("upload"));
+    if configured {
+        dialog.add_responses(&[("cancel", "Cancel"), ("upload", "Upload")]);
+        dialog.set_response_appearance("upload", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("upload"));
+    } else {
+        dialog.add_responses(&[
+            ("cancel", "Cancel"),
+            ("upload", "Upload Anyway"),
+            ("setup", "Open Destinations"),
+        ]);
+        dialog.set_response_appearance("setup", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("setup"));
+    }
     dialog.set_close_response("cancel");
-    dialog.choose_future(parent_window().as_ref()).await == "upload"
+    match dialog
+        .choose_future(parent_window().as_ref())
+        .await
+        .as_str()
+    {
+        "upload" => true,
+        "setup" => {
+            crate::ui::destinations::open(app);
+            false
+        }
+        _ => false,
+    }
 }
 
 /// ShareX "After upload" window: links with copy/open buttons and QR code.
