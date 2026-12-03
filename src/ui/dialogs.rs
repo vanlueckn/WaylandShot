@@ -230,7 +230,8 @@ pub fn after_upload_window(app: &App, r: &UploadResult, file: Option<&Path>) {
     for (label, value) in entries.into_iter().filter(|(_, v)| !v.is_empty()) {
         let row = adw::ActionRow::builder()
             .title(label)
-            .subtitle(&value)
+            // Rows render markup; URLs and paths may contain `&` or `<`.
+            .subtitle(glib::markup_escape_text(&value).as_str())
             .subtitle_selectable(true)
             .build();
         let copy = gtk::Button::from_icon_name("edit-copy-symbolic");
