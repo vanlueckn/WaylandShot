@@ -266,10 +266,12 @@ Releases are automated with [release-plz](https://release-plz.dev). Commit messa
 On every push to `main`, release-plz opens or updates a release PR with the next version and
 the CHANGELOG. Merging that PR tags `vX.Y.Z` and runs `.github/workflows/release.yml`, which:
 
-1. creates the GitHub release and publishes the crate to crates.io,
-2. attaches the x86_64 tarball and the Flatpak bundle,
-3. updates the AUR packages `waylandshot` and `waylandshot-bin`,
-4. opens a pull request on the Flathub repository.
+1. creates a draft GitHub release and publishes the crate to crates.io,
+2. attaches the x86_64 tarball and the Flatpak bundle to the draft,
+3. publishes the release (the repository uses immutable releases, which accept no assets
+   after publishing),
+4. updates the AUR packages `waylandshot` and `waylandshot-bin`,
+5. opens a pull request on the Flathub repository.
 
 Omarchy watches the GitHub releases itself (see `packaging/omarchy/README.md`).
 

@@ -11,6 +11,9 @@ pr_branch_prefix = "release-plz-"
 git_tag_name = "v{{ version }}"
 git_release_name = "WaylandShot {{ version }}"
 git_release_enable = true
+# Created as a draft: the repository uses immutable releases, which reject assets once a
+# release is published. The release workflow attaches the binaries, then publishes it.
+git_release_draft = true
 # A binary crate has no public API to check.
 semver_check = false
 # Publishing builds the crate in the release job's Arch container, which has every
