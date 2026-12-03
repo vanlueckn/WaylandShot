@@ -67,7 +67,7 @@ so WaylandShot offers two ways to bind them:
 
 1. **GlobalShortcuts portal** (KDE, GNOME, Hyprland with `xdg-desktop-portal-hyprland`): turned
    on by default. Change the keys in your desktop's shortcut settings. The portal only accepts
-   installed apps: run `./install.sh` so that `dev.waylandshot.WaylandShot.desktop` is installed and
+   installed apps: run `./install.sh` so that `io.github.vanlueckn.WaylandShot.desktop` is installed and
    `waylandshot` is on your `PATH`. KDE asks you once to confirm the shortcuts.
 2. **Compositor bindings**: every action is a CLI command that is forwarded to the running
    instance. To get ready-made bindings:
@@ -93,6 +93,19 @@ so WaylandShot offers two ways to bind them:
 Run `waylandshot --help` to list every action.
 
 ## Installation
+
+### Packages
+
+| Where | How |
+| --- | --- |
+| Arch Linux (AUR) | `yay -S waylandshot` (builds from source) or `yay -S waylandshot-bin` |
+| Omarchy | `sudo pacman -S waylandshot`, once the package is in the Omarchy repository |
+| Flatpak | `flatpak install flathub io.github.vanlueckn.WaylandShot`, once it is on Flathub; every [GitHub release](https://github.com/vanlueckn/WaylandShot/releases) also has a `.flatpak` bundle |
+| crates.io | `cargo install waylandshot` (needs the build dependencies below; the desktop file and icon come from `install.sh`) |
+| GitHub releases | `waylandshot-x86_64-linux.tar.gz`: unpack it and run `./install.sh` |
+
+The Flatpak bundles grim, wl-clipboard, wf-recorder and ffmpeg. OCR (tesseract), automatic
+scrolling (ydotool, wlrctl) and the Sway and niri IPC are not available inside the sandbox.
 
 ### Dependencies
 Build: Rust (edition 2024), GTK ≥ 4.14, libadwaita ≥ 1.6, gtk4-layer-shell, libssh2, OpenSSL,
@@ -124,8 +137,26 @@ cargo build --profile dist
 ./install.sh            # installs into ~/.local; use `sudo ./install.sh /usr/local` for a system-wide install
 ```
 
-Release archives from GitHub Actions contain the binary, `install.sh` and the desktop, icon and
-MIME files. Unpack one and run `./install.sh`.
+Release archives contain the binary, `install.sh` and the desktop, icon, AppStream and MIME
+files. Unpack one and run `./install.sh`.
+
+## Releases
+
+Releases are automated with [release-plz](https://release-plz.dev). Commit messages follow
+[Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, `perf:`, `docs:`,
+`chore(deps):`, …). On every push to `main`, release-plz opens or updates a release PR with the
+next version and the CHANGELOG. Merging that PR tags `vX.Y.Z` and runs
+`.github/workflows/release.yml`, which:
+
+1. creates the GitHub release and publishes the crate to crates.io,
+2. attaches the x86_64 tarball and the Flatpak bundle,
+3. updates the AUR packages `waylandshot` and `waylandshot-bin`,
+4. opens a pull request on the Flathub repository.
+
+Omarchy watches the GitHub releases itself (`packaging/omarchy/README.md`). The first release,
+or a release without a release PR, is started from the Actions tab: *Release → Run workflow →
+release_now*. Secrets used by the workflow are listed at the top of `release.yml`; each step is
+skipped while its secret is missing.
 
 ## Development
 

@@ -1,0 +1,19 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-03
+
+First release.
+
+- Capture: region, window, monitor, fullscreen, scrolling capture, screen recording (video and GIF)
+- After-capture and after-upload tasks, workflows, global shortcuts through the portal or compositor bindings
+- Image editor, effects and watermarks, pin to screen, image tools, OCR, QR codes, color picker, ruler
+- Uploaders for image, text, file, storage and cloud-drive services, URL shorteners and sharing,
+  ShareX custom uploaders (`.sxcu`)
+- Backends for Hyprland, Sway, niri, KDE Plasma and GNOME

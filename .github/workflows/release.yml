@@ -1,0 +1,271 @@
+name: Release
+
+# On every push to main, release-plz either opens/updates the release PR (version bump and
+# CHANGELOG from Conventional Commits) or, when that PR was just merged, releases:
+#   1. tag vX.Y.Z, GitHub release with the changelog, crates.io publish
+#   2. attach the x86_64 binary tarball and the Flatpak bundle to the GitHub release
+#   3. push the AUR packages `waylandshot` and `waylandshot-bin`
+#   4. open a pull request against the Flathub repository
+# Omarchy picks up new GitHub releases by itself (packaging/omarchy/README.md).
+#
+# Secrets (each step is skipped when its secret is missing):
+#   RELEASE_PLZ_TOKEN     PAT with contents + pull-requests write, so the release PR triggers CI
+#                         (falls back to GITHUB_TOKEN, whose PRs do not start workflows)
+#   CARGO_REGISTRY_TOKEN  crates.io API token with publish-update scope
+#   AUR_SSH_PRIVATE_KEY   SSH key registered with the AUR account that maintains the packages
+#   FLATHUB_TOKEN         PAT with write access to github.com/flathub/io.github.vanlueckn.WaylandShot
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_now:
+        description: Release the current version now (first release, or without a release PR)
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  MBX_CACHE_DIR: /mbx-cache
+
+jobs:
+  release-plz:
+    name: Release PR / release
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+    env:
+      GIT_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - name: Install system dependencies
+        run: |
+          pacman -Syu --noconfirm --needed git jq rust clang mold \
+            gtk4 libadwaita gtk4-layer-shell dbus libssh2 openssl pkgconf
+
+      # Full history and tags: release-plz derives the next version and the changelog from them.
+      - name: Checkout
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GIT_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --tags origin "+refs/heads/*:refs/remotes/origin/*"
+          git checkout -q -B "$GITHUB_REF_NAME" "$GITHUB_SHA"
+          git branch -q -u "origin/$GITHUB_REF_NAME"
+
+      - name: Install release-plz and mbx via mise
+        uses: jdx/mise-action@v5
+        with:
+          install_args: mr-boxington release-plz
+          cache: true
+
+      - name: Release
+        id: release
+        env:
+          RELEASE_NOW: ${{ inputs.release_now }}
+        run: |
+          cfg="$RUNNER_TEMP/release-plz.toml"
+          cp release-plz.toml "$cfg"
+          if [ "$RELEASE_NOW" = "true" ]; then
+            sed -i 's/^release_always = false/release_always = true/' "$cfg"
+          fi
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::warning::CARGO_REGISTRY_TOKEN is not set; the release is not published to crates.io"
+            printf '\n[[package]]\nname = "waylandshot"\npublish = false\n' >> "$cfg"
+          fi
+          out=$(release-plz release --config "$cfg" --git-token "$GIT_TOKEN" -o json)
+          echo "$out"
+          tag=$(printf '%s' "$out" | jq -r '.releases[0].tag // empty')
+          version=$(printf '%s' "$out" | jq -r '.releases[0].version // empty')
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          [ -n "$tag" ] && echo "Released $tag" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Open or update the release PR
+        if: steps.release.outputs.tag == '' && inputs.release_now != true
+        run: release-plz release-pr --git-token "$GIT_TOKEN"
+
+  binary:
+    name: Binary tarball
+    needs: release-plz
+    if: needs.release-plz.outputs.tag != ''
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      TAG: ${{ needs.release-plz.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Install system dependencies
+        run: |
+          pacman -Syu --noconfirm --needed git github-cli rust clang mold \
+            gtk4 libadwaita gtk4-layer-shell dbus libssh2 openssl pkgconf
+
+      - name: Checkout
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
+          git checkout -q "$TAG"
+
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: mr-boxington
+          cache: true
+
+      - name: Restore mbx cache
+        uses: actions/cache@v6
+        with:
+          path: /mbx-cache
+          key: mbx-dist-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            mbx-dist-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
+            mbx-dist-${{ runner.os }}-
+
+      - name: Build (dist profile)
+        run: mbx build --profile dist --locked
+
+      - name: Package and upload
+        run: |
+          mkdir -p dist
+          cp target/dist/waylandshot dist/
+          cp -r README.md LICENSE CHANGELOG.md install.sh data dist/
+          tar -C dist -czf waylandshot-x86_64-linux.tar.gz .
+          sha256sum waylandshot-x86_64-linux.tar.gz > waylandshot-x86_64-linux.tar.gz.sha256
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            waylandshot-x86_64-linux.tar.gz waylandshot-x86_64-linux.tar.gz.sha256
+
+  flatpak:
+    name: Flatpak
+    needs: release-plz
+    if: needs.release-plz.outputs.tag != ''
+    uses: ./.github/workflows/flatpak.yml
+    with:
+      ref: refs/tags/${{ needs.release-plz.outputs.tag }}
+
+  flatpak-upload:
+    name: Attach Flatpak bundle
+    needs: [release-plz, flatpak]
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.release-plz.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: waylandshot-flatpak
+      - run: |
+          mv waylandshot.flatpak "waylandshot-$TAG.flatpak"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "waylandshot-$TAG.flatpak"
+
+  aur:
+    name: AUR
+    needs: [release-plz, binary]
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.release-plz.outputs.tag }}
+      VERSION: ${{ needs.release-plz.outputs.version }}
+      HAS_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
+    steps:
+      - name: Checkout
+        if: env.HAS_KEY == 'true'
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
+          git checkout -q "$TAG"
+
+      - name: Set version
+        if: env.HAS_KEY == 'true'
+        run: |
+          sed -i -e "s/^pkgver=.*/pkgver=$VERSION/" -e "s/^pkgrel=.*/pkgrel=1/" \
+            packaging/aur/waylandshot/PKGBUILD packaging/aur/waylandshot-bin/PKGBUILD
+
+      - name: Publish waylandshot
+        if: env.HAS_KEY == 'true'
+        uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
+        with:
+          pkgname: waylandshot
+          pkgbuild: packaging/aur/waylandshot/PKGBUILD
+          updpkgsums: true
+          commit_username: ${{ vars.AUR_COMMIT_NAME || 'WaylandShot release bot' }}
+          commit_email: ${{ vars.AUR_COMMIT_EMAIL || '41898282+github-actions[bot]@users.noreply.github.com' }}
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: Update to ${{ needs.release-plz.outputs.version }}
+
+      - name: Publish waylandshot-bin
+        if: env.HAS_KEY == 'true'
+        uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
+        with:
+          pkgname: waylandshot-bin
+          pkgbuild: packaging/aur/waylandshot-bin/PKGBUILD
+          updpkgsums: true
+          commit_username: ${{ vars.AUR_COMMIT_NAME || 'WaylandShot release bot' }}
+          commit_email: ${{ vars.AUR_COMMIT_EMAIL || '41898282+github-actions[bot]@users.noreply.github.com' }}
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: Update to ${{ needs.release-plz.outputs.version }}
+
+      - name: Skipped
+        if: env.HAS_KEY != 'true'
+        run: echo "::notice::AUR_SSH_PRIVATE_KEY is not set; the AUR packages were not updated"
+
+  flathub:
+    name: Flathub PR
+    needs: [release-plz, flatpak]
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.release-plz.outputs.tag }}
+      VERSION: ${{ needs.release-plz.outputs.version }}
+      FLATHUB_TOKEN: ${{ secrets.FLATHUB_TOKEN }}
+      APP_ID: io.github.vanlueckn.WaylandShot
+    steps:
+      - name: Checkout
+        if: env.FLATHUB_TOKEN != ''
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
+          git checkout -q "$TAG"
+
+      - uses: actions/download-artifact@v8
+        if: env.FLATHUB_TOKEN != ''
+        with:
+          name: cargo-sources
+          path: packaging/flatpak
+
+      - name: Open pull request on Flathub
+        if: env.FLATHUB_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ secrets.FLATHUB_TOKEN }}
+        run: |
+          url="https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$TAG.tar.gz"
+          sha=$(curl -fsSL "$url" | sha256sum | cut -d' ' -f1)
+          git clone -q "https://x-access-token:${FLATHUB_TOKEN}@github.com/flathub/$APP_ID.git" flathub
+          python3 packaging/flatpak/release-manifest.py \
+            "packaging/flatpak/$APP_ID.yml" "flathub/$APP_ID.yml" "$url" "$sha"
+          cp packaging/flatpak/cargo-sources.json flathub/
+          cd flathub
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -b "update-$VERSION"
+          git add -A
+          git commit -q -m "Update to $VERSION"
+          git push -q -f origin "update-$VERSION"
+          gh pr create --repo "flathub/$APP_ID" --head "update-$VERSION" \
+            --title "Update to $VERSION" --body "Release notes: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
+
+      - name: Skipped
+        if: env.FLATHUB_TOKEN == ''
+        run: echo "::notice::FLATHUB_TOKEN is not set; no Flathub pull request was opened"

@@ -3,6 +3,7 @@
 [tools]
 mr-boxington = "latest"
 cargo-deny = "0.22.2"
+release-plz = "0.4.3"
 
 [wrappers]
 cargo = { command = "mbx", env = { MBX_CARGO_SHIM_MODE = "1" } }

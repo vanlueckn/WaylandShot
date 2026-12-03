@@ -2,6 +2,13 @@
 name = "waylandshot"
 version = "0.1.0"
 edition = "2024"
+description = "ShareX-style screenshot, screen recording and upload tool for Wayland desktops"
+license = "MIT"
+repository = "https://github.com/vanlueckn/WaylandShot"
+readme = "README.md"
+keywords = ["screenshot", "wayland", "sharex", "upload", "screen-recording"]
+categories = ["multimedia::images", "command-line-utilities"]
+include = ["/src", "/data", "/examples", "/install.sh", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [dependencies]
 adw = { version = "0.9.2", package = "libadwaita", features = ["v1_6"] }
