@@ -288,6 +288,21 @@ fn keep_alive<T: 'static>(win: &impl IsA<gtk::Widget>, value: T) {
     });
 }
 
+/// Add the ruler's CSS to the display once (not once per opened ruler).
+fn install_css(display: &gdk::Display) {
+    thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
+    if DONE.with(|d| d.replace(true)) {
+        return;
+    }
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string("window.waylandshot-ruler { background: transparent; }");
+    gtk::style_context_add_provider_for_display(
+        display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
 /// Open the ruler overlay on the current monitor, optionally over a frozen `screenshot`
 /// (measurements are then in screenshot pixels).
 pub fn open_ruler(app: &adw::Application, screenshot: Option<gdk::Texture>) {
@@ -298,13 +313,7 @@ pub fn open_ruler(app: &adw::Application, screenshot: Option<gdk::Texture>) {
         .css_classes(["waylandshot-ruler"])
         .build();
 
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string("window.waylandshot-ruler { background: transparent; }");
-    gtk::style_context_add_provider_for_display(
-        &WidgetExt::display(&win),
-        &provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
+    install_css(&WidgetExt::display(&win));
 
     if gtk4_layer_shell::is_supported() {
         win.init_layer_shell();
