@@ -2,10 +2,11 @@ name: Release
 
 # On every push to main, release-plz either opens/updates the release PR (version bump and
 # CHANGELOG from Conventional Commits) or, when that PR was just merged, releases:
-#   1. tag vX.Y.Z, GitHub release with the changelog, crates.io publish
-#   2. attach the x86_64 binary tarball and the Flatpak bundle to the GitHub release
-#   3. push the AUR packages `waylandshot` and `waylandshot-bin`
-#   4. open a pull request against the Flathub repository
+#   1. tag vX.Y.Z, draft GitHub release with the changelog, crates.io publish
+#   2. attach the x86_64 binary tarball and the Flatpak bundle to the draft
+#   3. publish the release (immutable releases accept no assets after this point)
+#   4. push the AUR packages `waylandshot` and `waylandshot-bin`
+#   5. open a pull request against the Flathub repository
 # Omarchy picks up new GitHub releases by itself (packaging/omarchy/README.md).
 #
 # Secrets (each step is skipped when its secret is missing):
@@ -170,9 +171,21 @@ jobs:
           mv waylandshot.flatpak "waylandshot-$TAG.flatpak"
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "waylandshot-$TAG.flatpak"
 
+  publish:
+    name: Publish GitHub release
+    needs: [release-plz, binary, flatpak-upload]
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.release-plz.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Publish the draft
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+
   aur:
     name: AUR
-    needs: [release-plz, binary]
+    # The -bin package downloads the tarball from the published release.
+    needs: [release-plz, publish]
     runs-on: ubuntu-latest
     env:
       TAG: ${{ needs.release-plz.outputs.tag }}
