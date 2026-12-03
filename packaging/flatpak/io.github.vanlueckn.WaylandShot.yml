@@ -84,6 +84,7 @@ modules:
         sha256: 6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224
 
   # ffmpeg/ffprobe for GIFs, the video converter and thumbnails; libraries for wf-recorder.
+  # Stays on 7.1: wf-recorder still reads AVCodec::pix_fmts, which ffmpeg 8 removed.
   - name: ffmpeg
     config-opts:
       - --enable-shared
@@ -95,8 +96,8 @@ modules:
       - --disable-ffplay
     sources:
       - type: archive
-        url: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
-        sha256: 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+        url: https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz
+        sha256: d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
 
   # Screen recording through wlr-screencopy.
   - name: wf-recorder
