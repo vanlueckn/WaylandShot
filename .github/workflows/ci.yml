@@ -41,7 +41,14 @@ jobs:
             git curl rust clang mold cargo-nextest \
             gtk4 libadwaita gtk4-layer-shell dbus libssh2 openssl pkgconf ffmpeg
 
-      - uses: actions/checkout@v4
+      # The repository uses SHA-256 object names; actions/checkout only creates SHA-1 repos.
+      - name: Checkout
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
 
       - name: Install mbx via mise
         uses: jdx/mise-action@v2
@@ -108,7 +115,14 @@ jobs:
             git curl rust clang mold \
             gtk4 libadwaita gtk4-layer-shell dbus libssh2 openssl pkgconf
 
-      - uses: actions/checkout@v4
+      # The repository uses SHA-256 object names; actions/checkout only creates SHA-1 repos.
+      - name: Checkout
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
 
       - uses: jdx/mise-action@v2
         with:
