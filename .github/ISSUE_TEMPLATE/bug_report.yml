@@ -1,0 +1,125 @@
+name: Bug report
+description: Something in WaylandShot doesn't work as expected
+title: "Bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Please write in English.
+
+        - **Security problems** (leaked credentials, malicious `.sxcu` files, …) must not be reported here. Use the [private report form](https://github.com/vanlueckn/WaylandShot/security/advisories/new) instead.
+        - Problems with **one specific upload destination** have their own template.
+        - Please search [existing issues](https://github.com/vanlueckn/WaylandShot/issues?q=is%3Aissue) first.
+
+  - type: input
+    id: version
+    attributes:
+      label: WaylandShot version
+      description: "*Main menu → About*, or `waylandshot --version`"
+      placeholder: "0.1.3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation method
+      options:
+        - AUR (waylandshot, built from source)
+        - AUR (waylandshot-bin)
+        - Omarchy repository
+        - Flatpak (Flathub)
+        - Flatpak (bundle from a GitHub release)
+        - crates.io (cargo install)
+        - GitHub release tarball
+        - Built from source (main or a branch)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: desktop
+    attributes:
+      label: Desktop / compositor
+      options:
+        - Hyprland
+        - Sway
+        - niri
+        - KDE Plasma
+        - GNOME
+        - Other wlroots-based compositor
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: desktop-version
+    attributes:
+      label: Desktop version and distribution
+      placeholder: "Hyprland 0.55 on Arch Linux"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      multiple: true
+      options:
+        - Capture (region, window, monitor, fullscreen)
+        - Scrolling or auto capture
+        - Screen recording / GIF
+        - Image editor
+        - Upload / after-upload tasks
+        - Workflows and hotkeys
+        - Tools (color picker, OCR, QR codes, …)
+        - Tray icon
+        - Notifications / clipboard
+        - Settings and main window
+        - Packaging / installation
+        - Other
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the problem, and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Bind `waylandshot region` to a key
+        2. Press the key and select a region
+        3. …
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log output
+      description: |
+        Run `RUST_LOG=waylandshot=debug waylandshot` from a terminal (quit the running instance first) and reproduce the problem.
+        **Remove tokens, passwords and private URLs before posting.**
+      render: text
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
+      description: Screenshots, relevant settings from `~/.config/waylandshot/` (redacted), installed optional programs (grim, wf-recorder, ffmpeg, xdg-desktop-portal backend, …).
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I checked that the problem still occurs on the latest release (or on `main`).
+          required: true
+        - label: I removed tokens, passwords and other private data from everything I posted.
+          required: true
