@@ -196,3 +196,84 @@ fn live_sxcu_catbox() {
     let svc = custom::CustomUploaderService::new(item);
     roundtrip(&svc, json!({}));
 }
+
+// ───────── Real protocol servers on localhost (e.g. `rclone serve s3|webdav|sftp|ftp`) ─────────
+//
+// WAYLANDSHOT_LOCAL_SERVERS=<root> with <root>/{s3/shots,dav,sftp,ftp} served on 127.0.0.1:
+// S3 :39001 (wsaccess / wssecret123), WebDAV :39002, SFTP :39003, FTP :39004 (ws / wspass).
+
+fn local_root() -> Option<std::path::PathBuf> {
+    std::env::var_os("WAYLANDSHOT_LOCAL_SERVERS").map(Into::into)
+}
+
+/// Upload into `dir` (relative upload path) and check the bytes that arrived on disk.
+fn local_roundtrip(id: &str, cfg: Value, stored_in: &std::path::Path) {
+    let data = test_png();
+    let name = format!("ws-{}.png", rand::random::<u32>());
+    let req = FileRequest::new(&data, &name);
+    let mut cfg = cfg;
+    let res = service(id)
+        .upload_file(&mut cfg, &UploadContext::default(), &req)
+        .unwrap_or_else(|e| panic!("{id} upload failed: {e:#}"));
+    eprintln!("{id}: {}", res.best_url());
+    let on_disk = std::fs::read(stored_in.join("live").join(&name))
+        .unwrap_or_else(|e| panic!("{id}: file not on the server: {e}"));
+    assert_eq!(on_disk, data, "{id}: stored file differs");
+}
+
+#[test]
+#[ignore = "needs local protocol servers"]
+fn local_s3() {
+    let Some(root) = local_root() else { return };
+    local_roundtrip(
+        "s3",
+        json!({
+            "access_key": "wsaccess", "secret_key": "wssecret123", "region": "us-east-1",
+            "bucket": "shots", "endpoint": "http://127.0.0.1:39001", "path_style": true,
+            "upload_path": "live",
+        }),
+        &root.join("s3/shots"),
+    );
+}
+
+#[test]
+#[ignore = "needs local protocol servers"]
+fn local_webdav() {
+    let Some(root) = local_root() else { return };
+    local_roundtrip(
+        "webdav",
+        json!({
+            "url": "http://127.0.0.1:39002/", "user": "ws", "password": "wspass",
+            "create_dirs": true, "upload_path": "live",
+        }),
+        &root.join("dav"),
+    );
+}
+
+#[test]
+#[ignore = "needs local protocol servers"]
+fn local_sftp() {
+    let Some(root) = local_root() else { return };
+    local_roundtrip(
+        "ftp",
+        json!({
+            "protocol": "sftp", "host": "127.0.0.1", "port": 39003, "user": "ws",
+            "password": "wspass", "create_dirs": true, "upload_path": "live",
+        }),
+        &root.join("sftp"),
+    );
+}
+
+#[test]
+#[ignore = "needs local protocol servers"]
+fn local_ftp() {
+    let Some(root) = local_root() else { return };
+    local_roundtrip(
+        "ftp",
+        json!({
+            "protocol": "ftp", "host": "127.0.0.1", "port": 39004, "user": "ws",
+            "password": "wspass", "passive": true, "create_dirs": true, "upload_path": "live",
+        }),
+        &root.join("ftp"),
+    );
+}
