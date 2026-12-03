@@ -64,8 +64,9 @@ jobs:
           git archive --prefix="WaylandShot-$version/" HEAD | gzip > ~/rpmbuild/SOURCES/waylandshot-$version.tar.gz
           cd ~/rpmbuild/SOURCES && "$GITHUB_WORKSPACE/packaging/rpm/vendor.sh" "$version"
 
+      # openSUSE's default top directory is /usr/src/packages.
       - name: Build
-        run: rpmbuild -ba packaging/rpm/waylandshot.spec
+        run: rpmbuild -ba --define "_topdir $HOME/rpmbuild" packaging/rpm/waylandshot.spec
 
       - name: Install and run
         run: |

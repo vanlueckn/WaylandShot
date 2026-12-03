@@ -13,7 +13,7 @@ packaging/rpm/set-version.sh "$version"
 mkdir -p ~/rpmbuild/SOURCES
 git archive --prefix="WaylandShot-$version/" HEAD | gzip > ~/rpmbuild/SOURCES/waylandshot-$version.tar.gz
 (cd ~/rpmbuild/SOURCES && "$OLDPWD/packaging/rpm/vendor.sh" "$version")
-rpmbuild -ba packaging/rpm/waylandshot.spec
+rpmbuild -ba --define "_topdir $HOME/rpmbuild" packaging/rpm/waylandshot.spec
 ```
 
 ## Fedora COPR
