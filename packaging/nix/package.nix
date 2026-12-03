@@ -32,6 +32,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
   pname = "waylandshot";
   version = "0.1.3";
 
+  __structuredAttrs = true;
+
   src = fetchFromGitHub {
     owner = "vanlueckn";
     repo = "WaylandShot";
