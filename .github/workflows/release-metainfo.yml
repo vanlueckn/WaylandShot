@@ -4,29 +4,51 @@ name: Release metadata
 # entry to the AppStream metainfo file so Flathub and software centers show it.
 on:
   push:
-    branches: ["release-plz-**"]
+    branches:
+      - "release-plz-**"
+      # release-plz pushes short-lived temporary branches while it updates the PR and
+      # deletes them right away; there is nothing to check out there.
+      - "!release-plz-**-tmp-**"
 
 permissions:
   contents: write
 
+# release-plz may push to the branch again while a run is active; only the newest run counts.
+concurrency:
+  group: release-metainfo-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   metainfo:
     runs-on: ubuntu-latest
+    env:
+      # Push with the PAT: commits pushed with GITHUB_TOKEN do not start CI normally, so the
+      # release PR's head commit would wait for manual approval instead of running checks.
+      GIT_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || github.token }}
     steps:
       - name: Checkout
-        env:
-          GIT_TOKEN: ${{ github.token }}
         run: |
           git init -q --object-format=sha256 .
           git remote add origin "https://x-access-token:${GIT_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git fetch -q --depth=1 origin "$GITHUB_REF_NAME"
+          if ! git fetch -q --depth=1 origin "$GITHUB_REF_NAME"; then
+            echo "::notice::$GITHUB_REF_NAME no longer exists; nothing to do"
+            echo "SKIP=true" >> "$GITHUB_ENV"
+            exit 0
+          fi
           git checkout -q -B "$GITHUB_REF_NAME" FETCH_HEAD
 
       - name: Add release entry
+        if: env.SKIP != 'true'
         run: |
           python3 packaging/update-metainfo.py
           if git diff --quiet; then exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -qam "chore(release): add release to metainfo"
-          git push -q origin "HEAD:$GITHUB_REF_NAME"
+          if ! git push -q origin "HEAD:$GITHUB_REF_NAME"; then
+            # If release-plz rewrote the branch in the meantime, the run for its push adds
+            # the entry. Any other push failure is a real error.
+            remote=$(git ls-remote origin "refs/heads/$GITHUB_REF_NAME" | cut -f1)
+            if [ -n "$remote" ] && [ "$remote" = "$(git rev-parse HEAD~1)" ]; then exit 1; fi
+            echo "::notice::$GITHUB_REF_NAME moved during the run; leaving it to the newer run"
+          fi
