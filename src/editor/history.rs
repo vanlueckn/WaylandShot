@@ -102,6 +102,18 @@ impl Document {
         self.base = Rc::new(f(flat));
     }
 
+    /// Large pixel buffers this snapshot holds, as `(identity, bytes)`. Snapshots share buffers
+    /// through `Rc`, so the identity (allocation address) lets the history count each only once.
+    pub fn buffers(&self) -> Vec<(usize, usize)> {
+        let mut out = vec![(Rc::as_ptr(&self.base) as usize, self.base.as_raw().len())];
+        for s in &self.shapes {
+            if let Some(img) = &s.image {
+                out.push((Rc::as_ptr(img) as usize, img.byte_size()));
+            }
+        }
+        out
+    }
+
     /// Bounding box of the content that differs from the top-left pixel color.
     pub fn auto_crop_rect(&self) -> Option<Rect> {
         let img = self.export();
@@ -137,10 +149,15 @@ pub fn auto_crop_bounds(img: &RgbaImage, tolerance: u8) -> Option<Rect> {
     ))
 }
 
+/// Reports the distinct buffers a snapshot holds as `(identity, bytes)` pairs.
+pub type Measure<T> = fn(&T) -> Vec<(usize, usize)>;
+
 pub struct History<T> {
     undo: Vec<T>,
     redo: Vec<T>,
     limit: usize,
+    /// Byte budget over the distinct buffers held by all snapshots.
+    budget: Option<(usize, Measure<T>)>,
 }
 
 impl<T> History<T> {
@@ -149,7 +166,15 @@ impl<T> History<T> {
             undo: Vec::new(),
             redo: Vec::new(),
             limit: limit.max(1),
+            budget: None,
         }
+    }
+
+    /// Also drop the oldest undo steps while the snapshots hold more than `bytes` in total
+    /// (buffers shared between snapshots count once). The newest undo step is always kept.
+    pub fn with_budget(mut self, bytes: usize, measure: Measure<T>) -> Self {
+        self.budget = Some((bytes, measure));
+        self
     }
 
     /// Record the state *before* a modification. Clears the redo stack.
@@ -159,6 +184,31 @@ impl<T> History<T> {
             self.undo.remove(0);
         }
         self.redo.clear();
+        self.enforce_budget();
+    }
+
+    /// Bytes held by the distinct buffers of all snapshots.
+    pub fn held_bytes(&self) -> usize {
+        let Some((_, measure)) = self.budget else {
+            return 0;
+        };
+        let mut seen = std::collections::HashSet::new();
+        self.undo
+            .iter()
+            .chain(&self.redo)
+            .flat_map(measure)
+            .filter(|(id, _)| seen.insert(*id))
+            .map(|(_, bytes)| bytes)
+            .sum()
+    }
+
+    fn enforce_budget(&mut self) {
+        let Some((bytes, _)) = self.budget else {
+            return;
+        };
+        while self.undo.len() > 1 && self.held_bytes() > bytes {
+            self.undo.remove(0);
+        }
     }
 
     /// Drop the most recent snapshot (an operation that turned out to be a no-op) and return it.
@@ -229,6 +279,39 @@ mod tests {
         assert_eq!(h.discard_last(), Some(3));
         assert_eq!(h.undo(0), Ok(2));
         assert_eq!(h.undo(2), Err(2));
+    }
+
+    #[test]
+    fn history_byte_budget() {
+        // Snapshot = one (buffer id, bytes) pair; snapshots with the same id share the buffer.
+        fn measure(v: &(usize, usize)) -> Vec<(usize, usize)> {
+            vec![*v]
+        }
+        let mut h = History::new(100).with_budget(100, measure);
+        // Many snapshots sharing one 60-byte buffer stay within budget.
+        for _ in 0..5 {
+            h.push((1, 60));
+        }
+        assert_eq!(h.held_bytes(), 60);
+        assert_eq!(h.undo.len(), 5);
+        // A second distinct 60-byte buffer exceeds the budget: oldest entries go.
+        h.push((2, 60));
+        assert_eq!(h.undo.len(), 1);
+        assert_eq!(h.held_bytes(), 60);
+        // A single oversized snapshot is still kept so the last step can be undone.
+        h.push((3, 500));
+        assert_eq!(h.undo.len(), 1);
+        assert!(h.can_undo());
+    }
+
+    #[test]
+    fn document_buffers_are_shared() {
+        let d = doc_with_rect();
+        let d2 = d.clone();
+        let mut h = History::new(10).with_budget(usize::MAX, Document::buffers);
+        h.push(d);
+        h.push(d2);
+        assert_eq!(h.held_bytes(), 100 * 80 * 4);
     }
 
     fn doc_with_rect() -> Document {

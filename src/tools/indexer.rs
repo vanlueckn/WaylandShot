@@ -7,6 +7,8 @@ use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum IndexFormat {
@@ -79,7 +81,8 @@ struct Node {
     children: Vec<Node>,
 }
 
-fn scan(path: &Path, name: String, depth: usize, s: &IndexSettings) -> Node {
+/// Recursively list `path`; stops early (with a partial tree) once `cancel` is set.
+fn scan(path: &Path, name: String, depth: usize, s: &IndexSettings, cancel: &AtomicBool) -> Node {
     let mut node = Node {
         name,
         is_dir: true,
@@ -94,6 +97,9 @@ fn scan(path: &Path, name: String, depth: usize, s: &IndexSettings) -> Node {
         return node;
     };
     for entry in rd.flatten() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         if s.skip_hidden && name.starts_with('.') {
             continue;
@@ -103,7 +109,7 @@ fn scan(path: &Path, name: String, depth: usize, s: &IndexSettings) -> Node {
             continue;
         };
         if meta.is_dir() {
-            let child = scan(&entry.path(), name, depth + 1, s);
+            let child = scan(&entry.path(), name, depth + 1, s, cancel);
             node.size += child.size;
             node.files += child.files;
             node.children.push(child);
@@ -169,6 +175,9 @@ fn esc_xml(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
+            // not allowed in XML 1.0 at all (not even as character references)
+            '\t' | '\n' | '\r' => out.push(c),
+            '\u{0}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => out.push('\u{fffd}'),
             _ => out.push(c),
         }
     }
@@ -279,11 +288,23 @@ fn to_json(n: &Node, s: &IndexSettings) -> serde_json::Value {
 
 /// Index `folder` and render the tree in the configured format.
 pub fn index(folder: &Path, settings: &IndexSettings) -> String {
+    index_cancellable(folder, settings, &AtomicBool::new(false)).unwrap_or_default()
+}
+
+/// Like [`index`], but gives up (returning `None`) once `cancel` is set.
+pub fn index_cancellable(
+    folder: &Path,
+    settings: &IndexSettings,
+    cancel: &AtomicBool,
+) -> Option<String> {
     let name = folder
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| folder.display().to_string());
-    let root = scan(folder, name, 0, settings);
+    let root = scan(folder, name, 0, settings, cancel);
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let mut out = String::new();
     match settings.format {
         IndexFormat::Text => {
@@ -315,7 +336,7 @@ pub fn index(folder: &Path, settings: &IndexSettings) -> String {
             out.push('\n');
         }
     }
-    out
+    Some(out)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -336,6 +357,8 @@ struct Ui {
     spinner: gtk::Spinner,
     folder: RefCell<Option<PathBuf>>,
     generation: Cell<u64>,
+    /// Cancel flag of the scan in progress; set when a new scan starts or the window closes.
+    cancel: RefCell<Option<Arc<AtomicBool>>>,
 }
 
 impl Ui {
@@ -383,6 +406,12 @@ impl Ui {
         );
     }
 
+    fn cancel_scan(&self) {
+        if let Some(c) = self.cancel.borrow_mut().take() {
+            c.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn run(self: &Rc<Self>) {
         let Some(folder) = self.folder.borrow().clone() else {
             return;
@@ -390,11 +419,17 @@ impl Ui {
         let settings = self.settings();
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
+        // only the newest scan is useful; stop the previous one instead of letting them pile up
+        self.cancel_scan();
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.cancel.borrow_mut() = Some(cancel.clone());
         self.spinner.set_visible(true);
         self.spinner.set_spinning(true);
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(index(&folder, &settings));
+            if let Some(text) = index_cancellable(&folder, &settings, &cancel) {
+                let _ = tx.send_blocking(text);
+            }
         });
         let w = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -403,6 +438,7 @@ impl Ui {
             if ui.generation.get() != generation {
                 return;
             }
+            ui.cancel.borrow_mut().take();
             ui.spinner.set_spinning(false);
             ui.spinner.set_visible(false);
             ui.buffer.set_text(&text);
@@ -436,12 +472,6 @@ impl Ui {
             },
         );
     }
-}
-
-fn keep_alive<T: 'static>(win: &impl IsA<gtk::Widget>, value: T) {
-    win.connect_destroy(move |_| {
-        let _ = &value;
-    });
 }
 
 fn icon_button(icon: &str, label: &str) -> gtk::Button {
@@ -574,6 +604,7 @@ pub fn open_indexer(app: &adw::Application, folder: Option<PathBuf>) {
         spinner,
         folder: RefCell::new(None),
         generation: Cell::new(0),
+        cancel: RefCell::new(None),
     });
     let weak: Weak<Ui> = Rc::downgrade(&ui);
 
@@ -633,7 +664,8 @@ pub fn open_indexer(app: &adw::Application, folder: Option<PathBuf>) {
     if let Some(f) = folder {
         ui.set_folder(f);
     }
-    keep_alive(&win, ui);
+    // keep the state alive with the window; stop a running scan when it goes away
+    win.connect_destroy(move |_| ui.cancel_scan());
     win.present();
 }
 
@@ -713,6 +745,24 @@ mod tests {
         assert_eq!(html.matches("<ul>").count(), html.matches("</ul>").count());
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn xml_escaping() {
+        assert_eq!(esc_xml("a&<>\"'"), "a&amp;&lt;&gt;&quot;&#39;");
+        assert_eq!(esc_xml("t\tn\nr\r"), "t\tn\nr\r");
+        assert_eq!(
+            esc_xml("x\u{1}y\u{1f}z\u{0}"),
+            "x\u{fffd}y\u{fffd}z\u{fffd}"
+        );
+        assert_eq!(esc_xml("ü€😀"), "ü€😀");
+    }
+
+    #[test]
+    fn cancelled_index_returns_none() {
+        let dir = std::env::temp_dir();
+        let cancel = AtomicBool::new(true);
+        assert!(index_cancellable(&dir, &IndexSettings::default(), &cancel).is_none());
     }
 
     #[test]

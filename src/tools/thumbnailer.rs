@@ -111,11 +111,25 @@ pub fn save_image(img: &RgbaImage, path: &Path, jpeg_quality: u8) -> anyhow::Res
     Ok(())
 }
 
-/// Create one thumbnail file; returns the written path.
+/// True when both paths name the same existing file (symlinks and `..` resolved).
+pub fn is_same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Create one thumbnail file; returns the written path. Refuses to overwrite the source
+/// (e.g. empty suffix, output folder = source folder and "same as source" format).
 pub fn make_thumbnail(src: &Path, opts: &ThumbOptions) -> anyhow::Result<PathBuf> {
+    let out = output_path(src, opts);
+    if is_same_file(src, &out) {
+        anyhow::bail!(
+            "the thumbnail would overwrite the original; set a file name suffix or another output folder"
+        );
+    }
     let img = image::open(src)?.to_rgba8();
     let t = thumbnail(&img, opts.width, opts.height);
-    let out = output_path(src, opts);
     if let Some(d) = out.parent() {
         std::fs::create_dir_all(d)?;
     }
@@ -418,6 +432,28 @@ mod tests {
         };
         let out = make_thumbnail(&src, &opts).unwrap();
         assert_eq!(image::open(&out).unwrap().width(), 16);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_to_overwrite_source() {
+        let dir = std::env::temp_dir().join(format!("ws-thumb-same-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("x.png");
+        RgbaImage::new(64, 32).save(&src).unwrap();
+        let opts = ThumbOptions {
+            width: 16,
+            suffix: String::new(),
+            ..Default::default()
+        };
+        assert!(make_thumbnail(&src, &opts).is_err());
+        // also when the output folder is the source folder spelled differently
+        let opts = ThumbOptions {
+            output_dir: Some(dir.join(".")),
+            ..opts
+        };
+        assert!(make_thumbnail(&src, &opts).is_err());
+        assert_eq!(image::open(&src).unwrap().width(), 64);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

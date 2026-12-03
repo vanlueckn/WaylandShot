@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use super::effects::{to_surface, to_texture};
+use super::effects::{fit_for_surface, to_texture, try_to_surface};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use image::RgbaImage;
@@ -42,7 +42,8 @@ pub fn sibling_images(path: &Path) -> Vec<PathBuf> {
 }
 
 struct Viewer {
-    window: adw::ApplicationWindow,
+    /// Weak: the window keeps the viewer alive, not the other way round.
+    window: glib::WeakRef<adw::ApplicationWindow>,
     title: adw::WindowTitle,
     area: gtk::DrawingArea,
     scroller: gtk::ScrolledWindow,
@@ -51,6 +52,11 @@ struct Viewer {
     index: Cell<usize>,
     img: RefCell<Option<RgbaImage>>,
     surface: RefCell<Option<gtk::cairo::ImageSurface>>,
+    /// Surface pixels per image pixel (< 1 when the image exceeds cairo's size limit).
+    surface_scale: Cell<f64>,
+    /// Bumped per load; results of older loads are dropped.
+    generation: Cell<u64>,
+    loading: Cell<bool>,
     /// `None` = fit to window.
     zoom: Cell<Option<f64>>,
     on_edit: Option<Box<dyn Fn(PathBuf)>>,
@@ -118,7 +124,11 @@ impl Viewer {
             (Some(p), None) => {
                 self.title
                     .set_title(&p.file_name().unwrap_or_default().to_string_lossy());
-                self.title.set_subtitle("Cannot load image");
+                self.title.set_subtitle(if self.loading.get() {
+                    "Loading…"
+                } else {
+                    "Cannot load image"
+                });
             }
             _ => {
                 self.title.set_title("Image viewer");
@@ -133,26 +143,52 @@ impl Viewer {
         self.zoom_label.set_text(&format!("{:.0} %", z * 100.0));
     }
 
-    fn load_index(&self, i: usize) {
+    fn load_index(self: &Rc<Self>, i: usize) {
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+        *self.img.borrow_mut() = None;
+        *self.surface.borrow_mut() = None;
         let n = self.files.borrow().len();
         if n == 0 {
-            *self.img.borrow_mut() = None;
-            *self.surface.borrow_mut() = None;
+            self.loading.set(false);
             self.update_labels();
             self.area.queue_draw();
             return;
         }
         self.index.set(i.min(n - 1));
-        let img = self
-            .current()
-            .and_then(|p| image::open(p).ok())
-            .map(|i| i.to_rgba8());
-        *self.surface.borrow_mut() = img.as_ref().map(to_surface);
-        *self.img.borrow_mut() = img;
+        let Some(path) = self.current() else { return };
+        self.loading.set(true);
         self.set_zoom(None);
+        // decode (and shrink oversized images for display) off the main thread
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let res = image::open(path).ok().map(|i| {
+                let img = i.to_rgba8();
+                let display = fit_for_surface(&img);
+                (img, display)
+            });
+            let _ = tx.send_blocking(res);
+        });
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok(res) = rx.recv().await else { return };
+            let Some(v) = w.upgrade() else { return };
+            if v.generation.get() != generation {
+                return;
+            }
+            v.loading.set(false);
+            if let Some((img, display)) = res {
+                let shown = display.as_ref().unwrap_or(&img);
+                v.surface_scale
+                    .set(shown.width() as f64 / img.width().max(1) as f64);
+                *v.surface.borrow_mut() = try_to_surface(shown);
+                *v.img.borrow_mut() = Some(img);
+            }
+            v.set_zoom(None);
+        });
     }
 
-    fn step(&self, d: isize) {
+    fn step(self: &Rc<Self>, d: isize) {
         let n = self.files.borrow().len() as isize;
         if n == 0 {
             return;
@@ -166,13 +202,13 @@ impl Viewer {
 
     fn copy(&self) {
         if let Some(img) = self.img.borrow().as_ref() {
-            WidgetExt::display(&self.window)
+            WidgetExt::display(&self.area)
                 .clipboard()
                 .set_texture(&to_texture(img));
         }
     }
 
-    fn delete(&self) {
+    fn delete(self: &Rc<Self>) {
         let Some(p) = self.current() else { return };
         match gio::File::for_path(&p).trash(gio::Cancellable::NONE) {
             Ok(()) => {
@@ -189,7 +225,7 @@ impl Viewer {
     fn open_folder(&self) {
         if let Some(p) = self.current() {
             gtk::FileLauncher::new(Some(&gio::File::for_path(p))).open_containing_folder(
-                Some(&self.window),
+                self.window.upgrade().as_ref(),
                 gio::Cancellable::NONE,
                 |_| {},
             );
@@ -201,6 +237,24 @@ impl Viewer {
             cb(p);
         }
     }
+}
+
+/// 16×16 tile of an 8 px checkerboard, used as a repeating pattern behind transparent images.
+fn checkerboard_pattern() -> Option<gtk::cairo::SurfacePattern> {
+    let tile = gtk::cairo::ImageSurface::create(gtk::cairo::Format::Rgb24, 16, 16).ok()?;
+    {
+        let cr = gtk::cairo::Context::new(&tile).ok()?;
+        cr.set_source_rgb(0.8, 0.8, 0.8);
+        let _ = cr.paint();
+        cr.set_source_rgb(0.65, 0.65, 0.65);
+        cr.rectangle(8.0, 0.0, 8.0, 8.0);
+        cr.rectangle(0.0, 8.0, 8.0, 8.0);
+        let _ = cr.fill();
+    }
+    let pattern = gtk::cairo::SurfacePattern::create(&tile);
+    pattern.set_extend(gtk::cairo::Extend::Repeat);
+    pattern.set_filter(gtk::cairo::Filter::Nearest);
+    Some(pattern)
 }
 
 /// Open the image viewer on `path`. `on_edit` is called with the current file when the user
@@ -237,7 +291,7 @@ pub fn open_image_viewer(
         });
     let has_edit = on_edit.is_some();
     let v = Rc::new(Viewer {
-        window: window.clone(),
+        window: window.downgrade(),
         title: title.clone(),
         area: area.clone(),
         scroller: scroller.clone(),
@@ -246,6 +300,9 @@ pub fn open_image_viewer(
         index: Cell::new(index),
         img: RefCell::new(None),
         surface: RefCell::new(None),
+        surface_scale: Cell::new(1.0),
+        generation: Cell::new(0),
+        loading: Cell::new(false),
         zoom: Cell::new(None),
         on_edit,
     });
@@ -291,40 +348,32 @@ pub fn open_image_viewer(
     tv.set_content(Some(&scroller));
     window.set_content(Some(&tv));
 
+    let checker = checkerboard_pattern();
     area.set_draw_func(glib::clone!(
         #[weak]
         v,
         move |_, cr, w, h| {
             let surf = v.surface.borrow();
             let Some(s) = surf.as_ref() else { return };
+            let Some((img_w, img_h)) = v.img.borrow().as_ref().map(|i| i.dimensions()) else {
+                return;
+            };
             let scale = v.effective_scale();
-            let (iw, ih) = (s.width() as f64 * scale, s.height() as f64 * scale);
+            let (iw, ih) = (img_w as f64 * scale, img_h as f64 * scale);
             let (ox, oy) = (
                 ((w as f64 - iw) / 2.0).max(0.0).round(),
                 ((h as f64 - ih) / 2.0).max(0.0).round(),
             );
-            // checkerboard behind transparent images
-            let tile = 8.0;
-            cr.set_source_rgb(0.8, 0.8, 0.8);
-            cr.rectangle(ox, oy, iw, ih);
-            let _ = cr.fill();
-            cr.set_source_rgb(0.65, 0.65, 0.65);
-            let mut y = 0.0;
-            while y < ih {
-                let mut x = if ((y / tile) as i64) % 2 == 0 {
-                    0.0
-                } else {
-                    tile
-                };
-                while x < iw {
-                    cr.rectangle(ox + x, oy + y, tile.min(iw - x), tile.min(ih - y));
-                    x += tile * 2.0;
-                }
-                y += tile;
-            }
-            let _ = cr.fill();
             cr.translate(ox, oy);
-            cr.scale(scale, scale);
+            // checkerboard behind transparent images: one repeating pattern fill, cost
+            // independent of the zoom level
+            if let Some(p) = &checker {
+                let _ = cr.set_source(p);
+                cr.rectangle(0.0, 0.0, iw, ih);
+                let _ = cr.fill();
+            }
+            let s_scale = scale / v.surface_scale.get();
+            cr.scale(s_scale, s_scale);
             let _ = cr.set_source_surface(s, 0.0, 0.0);
             cr.source().set_filter(if scale >= 2.0 {
                 gtk::cairo::Filter::Nearest
@@ -448,7 +497,11 @@ pub fn open_image_viewer(
                 gdk::Key::c | gdk::Key::C if ctrl => v.copy(),
                 gdk::Key::e | gdk::Key::E => v.edit(),
                 gdk::Key::Delete => v.delete(),
-                gdk::Key::Escape => v.window.close(),
+                gdk::Key::Escape => {
+                    if let Some(w) = v.window.upgrade() {
+                        w.close();
+                    }
+                }
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
@@ -457,6 +510,7 @@ pub fn open_image_viewer(
     window.add_controller(keys);
 
     v.load_index(index);
+    // keep the viewer alive with its window (it only holds a weak reference back)
     window.connect_destroy(move |_| {
         let _ = &v;
     });

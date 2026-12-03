@@ -2,14 +2,15 @@
 
 #![allow(dead_code)]
 
-use super::effects::to_surface;
+use super::effects::{fit_for_surface, try_to_surface};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -113,6 +114,42 @@ pub fn tile_name(pattern: &str, stem: &str, index: usize, t: &Tile) -> String {
     s
 }
 
+/// Output path of every tile of `src` in `dir`. Fails when the pattern would write several
+/// tiles to the same file, leave `dir` (path separators, `..`) or overwrite `src`.
+pub fn tile_paths(
+    src: &Path,
+    dir: &Path,
+    pattern: &str,
+    ts: &[Tile],
+) -> anyhow::Result<Vec<PathBuf>> {
+    let stem = src
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    let src_real = src.canonicalize().unwrap_or_else(|_| src.to_path_buf());
+    let dir_real = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(ts.len());
+    for (i, t) in ts.iter().enumerate() {
+        let name = tile_name(pattern, &stem, i, t);
+        if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+            anyhow::bail!("Name pattern must be a plain file name (no folders or “..”): {name}");
+        }
+        if !seen.insert(name.clone()) {
+            anyhow::bail!(
+                "Name pattern gives several tiles the same name ({name}); \
+                 use {{index}} or {{row}} and {{col}}"
+            );
+        }
+        if dir_real.join(&name) == src_real {
+            anyhow::bail!("Tile {name} would overwrite the source image");
+        }
+        out.push(dir.join(name));
+    }
+    Ok(out)
+}
+
 /// Split `src` and write the tiles to `dir`. Returns written paths.
 pub fn split_to_files(
     src: &Path,
@@ -121,27 +158,38 @@ pub fn split_to_files(
     opts: &SplitOptions,
 ) -> anyhow::Result<Vec<PathBuf>> {
     let img = image::open(src)?.to_rgba8();
-    let stem = src
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
-    std::fs::create_dir_all(dir)?;
+    split_image_to_files(&img, src, dir, pattern, opts)
+}
+
+/// Split the already decoded `img` (loaded from `src`) and write the tiles to `dir`.
+pub fn split_image_to_files(
+    img: &RgbaImage,
+    src: &Path,
+    dir: &Path,
+    pattern: &str,
+    opts: &SplitOptions,
+) -> anyhow::Result<Vec<PathBuf>> {
     let ts = tiles(img.width(), img.height(), opts);
-    let mut out = Vec::new();
-    for (i, (t, tile)) in ts.iter().zip(split(&img, opts)).enumerate() {
-        let p = dir.join(tile_name(pattern, &stem, i, t));
-        super::thumbnailer::save_image(&tile, &p, 95)?;
-        out.push(p);
+    let paths = tile_paths(src, dir, pattern, &ts)?;
+    std::fs::create_dir_all(dir)?;
+    for (t, p) in ts.iter().zip(&paths) {
+        let tile = image::imageops::crop_imm(img, t.x, t.y, t.w, t.h).to_image();
+        super::thumbnailer::save_image(&tile, p, 95)?;
     }
-    Ok(out)
+    Ok(paths)
 }
 
 struct Ui {
-    window: adw::ApplicationWindow,
+    /// Weak: the window keeps the state alive, not the other way round.
+    window: glib::WeakRef<adw::ApplicationWindow>,
     file: RefCell<Option<PathBuf>>,
-    img: RefCell<Option<RgbaImage>>,
+    img: RefCell<Option<Arc<RgbaImage>>>,
     surface: RefCell<Option<gtk::cairo::ImageSurface>>,
+    /// Surface pixels per image pixel (< 1 for images above cairo's size limit).
+    surface_scale: Cell<f64>,
+    /// Bumped per load; results of older loads are dropped.
+    generation: Cell<u64>,
+    busy: Cell<bool>,
     opts: RefCell<SplitOptions>,
     area: gtk::DrawingArea,
     status: gtk::Label,
@@ -159,10 +207,13 @@ pub fn open_splitter(app: &impl IsA<gtk::Application>, file: Option<PathBuf>) {
         .build();
     let title = adw::WindowTitle::new("Image splitter", "");
     let ui = Rc::new(Ui {
-        window: window.clone(),
+        window: window.downgrade(),
         file: RefCell::new(None),
         img: RefCell::new(None),
         surface: RefCell::new(None),
+        surface_scale: Cell::new(1.0),
+        generation: Cell::new(0),
+        busy: Cell::new(false),
         opts: RefCell::new(SplitOptions::default()),
         area: gtk::DrawingArea::builder()
             .hexpand(true)
@@ -301,7 +352,7 @@ pub fn open_splitter(app: &impl IsA<gtk::Application>, file: Option<PathBuf>) {
         ui,
         move |_| {
             gtk::FileDialog::builder().title("Open image").build().open(
-                Some(&ui.window),
+                ui.window.upgrade().as_ref(),
                 gio::Cancellable::NONE,
                 glib::clone!(
                     #[weak]
@@ -323,7 +374,7 @@ pub fn open_splitter(app: &impl IsA<gtk::Application>, file: Option<PathBuf>) {
                 .title("Output folder")
                 .build()
                 .select_folder(
-                    Some(&ui.window),
+                    ui.window.upgrade().as_ref(),
                     gio::Cancellable::NONE,
                     glib::clone!(
                         #[weak]
@@ -342,22 +393,49 @@ pub fn open_splitter(app: &impl IsA<gtk::Application>, file: Option<PathBuf>) {
         ui,
         #[weak]
         pattern,
-        move |_| {
-            let Some(src) = ui.file.borrow().clone() else {
+        move |btn| {
+            if ui.busy.get() {
+                return;
+            }
+            let (Some(src), Some(img)) = (ui.file.borrow().clone(), ui.img.borrow().clone()) else {
                 ui.status.set_text("Open an image first.");
                 return;
             };
             let dir = PathBuf::from(ui.outdir.text().trim());
-            match split_to_files(&src, &dir, &pattern.text(), &ui.opts.borrow()) {
-                Ok(v) => {
-                    ui.status
-                        .set_text(&format!("Wrote {} tiles to {}", v.len(), dir.display()));
-                    super::host::with(|h| {
-                        (h.notify)("Image splitter", &format!("{} tiles saved", v.len()))
-                    });
+            let pattern = pattern.text().to_string();
+            let opts = ui.opts.borrow().clone();
+            ui.busy.set(true);
+            btn.set_sensitive(false);
+            ui.status.set_text("Splitting…");
+            let (tx, rx) = async_channel::bounded(1);
+            let d = dir.clone();
+            std::thread::spawn(move || {
+                let res = split_image_to_files(&img, &src, &d, &pattern, &opts);
+                let _ = tx.send_blocking(res.map_err(|e| e.to_string()));
+            });
+            let w = Rc::downgrade(&ui);
+            let btn = btn.downgrade();
+            glib::spawn_future_local(async move {
+                let Ok(res) = rx.recv().await else { return };
+                let Some(ui) = w.upgrade() else { return };
+                ui.busy.set(false);
+                if let Some(b) = btn.upgrade() {
+                    b.set_sensitive(true);
                 }
-                Err(e) => ui.status.set_text(&format!("Split failed: {e}")),
-            }
+                match res {
+                    Ok(v) => {
+                        ui.status.set_text(&format!(
+                            "Wrote {} tiles to {}",
+                            v.len(),
+                            dir.display()
+                        ));
+                        super::host::with(|h| {
+                            (h.notify)("Image splitter", &format!("{} tiles saved", v.len()))
+                        });
+                    }
+                    Err(e) => ui.status.set_text(&format!("Split failed: {e}")),
+                }
+            });
         }
     ));
 
@@ -365,7 +443,7 @@ pub fn open_splitter(app: &impl IsA<gtk::Application>, file: Option<PathBuf>) {
         load(&ui, f);
     }
     changed();
-    // keep the state alive as long as the window exists
+    // keep the state alive as long as the window exists (no cycle: weak window ref)
     window.connect_destroy(move |_| {
         let _ = &ui;
     });
@@ -373,10 +451,42 @@ pub fn open_splitter(app: &impl IsA<gtk::Application>, file: Option<PathBuf>) {
 }
 
 fn load(ui: &Rc<Ui>, path: PathBuf) {
-    match image::open(&path) {
-        Ok(i) => {
+    let generation = ui.generation.get() + 1;
+    ui.generation.set(generation);
+    ui.status.set_text(&format!("Loading {}…", path.display()));
+    // decode (and shrink oversized images for the preview) off the main thread
+    let (tx, rx) = async_channel::bounded(1);
+    let p = path.clone();
+    std::thread::spawn(move || {
+        let res = image::open(&p).map(|i| {
             let img = i.to_rgba8();
-            *ui.surface.borrow_mut() = Some(to_surface(&img));
+            let preview = fit_for_surface(&img);
+            (img, preview)
+        });
+        let _ = tx.send_blocking(res.map_err(|e| e.to_string()));
+    });
+    let w = Rc::downgrade(ui);
+    glib::spawn_future_local(async move {
+        let Ok(res) = rx.recv().await else { return };
+        let Some(ui) = w.upgrade() else { return };
+        if ui.generation.get() == generation {
+            loaded(&ui, path, res);
+        }
+    });
+}
+
+fn loaded(ui: &Rc<Ui>, path: PathBuf, res: Result<(RgbaImage, Option<RgbaImage>), String>) {
+    match res {
+        Ok((img, preview)) => {
+            let shown = preview.as_ref().unwrap_or(&img);
+            let Some(surface) = try_to_surface(shown) else {
+                ui.status
+                    .set_text(&format!("Cannot display {}", path.display()));
+                return;
+            };
+            ui.surface_scale
+                .set(shown.width() as f64 / img.width().max(1) as f64);
+            *ui.surface.borrow_mut() = Some(surface);
             ui.title
                 .set_subtitle(&path.file_name().unwrap_or_default().to_string_lossy());
             let dir = path
@@ -389,7 +499,7 @@ fn load(ui: &Rc<Ui>, path: PathBuf) {
                 })
                 .unwrap_or_default();
             ui.outdir.set_text(&dir.to_string_lossy());
-            *ui.img.borrow_mut() = Some(img);
+            *ui.img.borrow_mut() = Some(Arc::new(img));
             *ui.file.borrow_mut() = Some(path);
             update_status(ui);
             ui.area.queue_draw();
@@ -418,12 +528,20 @@ fn update_status(ui: &Rc<Ui>) {
 fn draw_preview(ui: &Ui, cr: &gtk::cairo::Context, w: i32, h: i32) {
     let surf = ui.surface.borrow();
     let Some(s) = surf.as_ref() else { return };
-    let (iw, ih) = (s.width() as f64, s.height() as f64);
+    let Some((iw, ih)) = ui
+        .img
+        .borrow()
+        .as_ref()
+        .map(|i| (i.width() as f64, i.height() as f64))
+    else {
+        return;
+    };
     let scale = (w as f64 / iw).min(h as f64 / ih).min(1.0);
     let (ox, oy) = ((w as f64 - iw * scale) / 2.0, (h as f64 - ih * scale) / 2.0);
     cr.save().ok();
     cr.translate(ox, oy);
-    cr.scale(scale, scale);
+    let s_scale = scale / ui.surface_scale.get();
+    cr.scale(s_scale, s_scale);
     let _ = cr.set_source_surface(s, 0.0, 0.0);
     let _ = cr.paint();
     cr.restore().ok();
@@ -536,5 +654,38 @@ mod tests {
             "shot_1_2.png"
         );
         assert_eq!(tile_name("{index}.jpg", "shot", 1, &t), "2.jpg");
+    }
+
+    fn grid(rows: u32, columns: u32) -> Vec<Tile> {
+        tiles(
+            10,
+            10,
+            &SplitOptions {
+                rows,
+                columns,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn tile_paths_validation() {
+        let dir = std::env::temp_dir().join(format!("ws-split-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("shot.png");
+        std::fs::write(&src, b"x").unwrap();
+        let ts = grid(2, 2);
+        let ok = tile_paths(&src, &dir, "{name}_{row}_{col}", &ts).unwrap();
+        assert_eq!(ok.len(), 4);
+        assert_eq!(ok[3], dir.join("shot_2_2.png"));
+        // every tile to the same file
+        assert!(tile_paths(&src, &dir, "{name}", &ts).is_err());
+        // escaping the output folder
+        assert!(tile_paths(&src, &dir, "../{index}", &ts).is_err());
+        assert!(tile_paths(&src, &dir, "/tmp/{index}", &ts).is_err());
+        // a single tile named like the source, written next to it
+        assert!(tile_paths(&src, &dir, "{name}", &grid(1, 1)).is_err());
+        assert!(tile_paths(&src, &dir.join("tiles"), "{name}", &grid(1, 1)).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -14,6 +14,18 @@ const RAW_LIMIT: usize = 256 * 1024;
 /// Max bytes shown in a hex dump.
 const HEX_LIMIT: usize = 8 * 1024;
 
+/// Text of raw clipboard data: UTF-8 as is, otherwise a hex dump. When the data was cut off
+/// at the read limit, a multi-byte character split at the end does not count as binary.
+fn raw_body(data: &[u8], truncated: bool) -> String {
+    match std::str::from_utf8(data) {
+        Ok(s) => s.to_string(),
+        Err(e) if truncated && e.error_len().is_none() => {
+            String::from_utf8_lossy(&data[..e.valid_up_to()]).into_owned()
+        }
+        Err(_) => hexdump(&data[..data.len().min(HEX_LIMIT)]),
+    }
+}
+
 /// Classic hex dump: offset, 16 hex bytes, ASCII column.
 pub fn hexdump(data: &[u8]) -> String {
     let mut out = String::new();
@@ -248,10 +260,7 @@ impl Ui {
             match res {
                 Ok(data) => {
                     let truncated = data.len() >= RAW_LIMIT;
-                    let body = match std::str::from_utf8(&data) {
-                        Ok(s) => s.to_string(),
-                        Err(_) => hexdump(&data[..data.len().min(HEX_LIMIT)]),
-                    };
+                    let body = raw_body(&data, truncated);
                     ui.raw.set_text(&body);
                     ui.raw_title.set_text(&format!(
                         "{mime} · {}{}",
@@ -524,6 +533,20 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_body_truncated_utf8() {
+        let text = "aé€😀";
+        let bytes = text.as_bytes();
+        // cut inside the 4-byte emoji
+        let cut = &bytes[..bytes.len() - 2];
+        assert_eq!(raw_body(cut, true), "aé€");
+        // not truncated: a broken tail really is binary
+        assert!(raw_body(cut, false).starts_with("00000000"));
+        assert_eq!(raw_body(bytes, false), text);
+        // invalid bytes in the middle stay binary even when truncated
+        assert!(raw_body(b"a\xffb", true).starts_with("00000000"));
+    }
 
     #[test]
     fn hexdump_format() {

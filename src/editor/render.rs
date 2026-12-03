@@ -7,6 +7,19 @@ use image::RgbaImage;
 
 use super::shapes::{Rect, Shape, ShapeKind};
 
+/// Largest width/height a cairo image surface accepts.
+pub const MAX_DIM: u32 = 32767;
+
+/// Can a `w`×`h` image be turned into a cairo surface? Cairo limits each side to 32767 px and
+/// pixman needs `stride * height` (4 bytes per pixel) to fit in an `i32`.
+pub fn fits_surface(w: u32, h: u32) -> bool {
+    w >= 1
+        && h >= 1
+        && w <= MAX_DIM
+        && h <= MAX_DIM
+        && (w as u64) * (h as u64) * 4 <= i32::MAX as u64
+}
+
 /// An owned premultiplied ARGB32 pixel buffer in cairo's native layout.
 #[derive(Clone)]
 pub struct Bgra {
@@ -27,11 +40,11 @@ impl Bgra {
             width,
             height,
             stride,
-            data: vec![0; (stride * height) as usize],
+            data: vec![0; stride as usize * height as usize],
         }
     }
 
-    pub fn into_surface(self) -> ImageSurface {
+    pub fn try_into_surface(self) -> Result<ImageSurface, cairo::Error> {
         ImageSurface::create_for_data(
             self.data,
             Format::ARgb32,
@@ -39,7 +52,11 @@ impl Bgra {
             self.height,
             self.stride,
         )
-        .expect("cairo image surface")
+    }
+
+    /// Callers keep images within [`fits_surface`], so this only fails on allocation failure.
+    pub fn into_surface(self) -> ImageSurface {
+        self.try_into_surface().expect("cairo image surface")
     }
 
     /// Take the pixels back out of a surface. The surface must not be referenced elsewhere.
@@ -50,7 +67,7 @@ impl Bgra {
         let stride = surface.stride();
         let data = match surface.data() {
             Ok(d) => d.to_vec(),
-            Err(_) => vec![0; (stride * height) as usize],
+            Err(_) => vec![0; stride.max(0) as usize * height.max(0) as usize],
         };
         Self {
             width,
@@ -379,6 +396,16 @@ mod tests {
         let orig = img.clone();
         blur(&mut img, 8, 8, 32, Rect::new(-5.0, -5.0, 50.0, 50.0), 6);
         assert_eq!(img, orig);
+    }
+
+    #[test]
+    fn surface_limits() {
+        assert!(fits_surface(1, 1));
+        assert!(fits_surface(32767, 1000));
+        assert!(!fits_surface(0, 10));
+        assert!(!fits_surface(32768, 1));
+        // Both sides within the cairo limit but stride * height overflows i32.
+        assert!(!fits_surface(30000, 30000));
     }
 
     #[test]
