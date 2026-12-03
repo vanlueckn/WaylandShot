@@ -20,9 +20,6 @@ env:
   # mbx (Mister Boxington) caches every compiled unit here; the directory is persisted
   # with actions/cache so unchanged crates are never rebuilt across runs.
   MBX_CACHE_DIR: /mbx-cache
-  # Optional shared remote cache (set repository secrets to enable).
-  MBX_REMOTE_URL: ${{ secrets.MBX_REMOTE_URL }}
-  MBX_REMOTE_TOKEN: ${{ secrets.MBX_REMOTE_TOKEN }}
 
 jobs:
   check:
@@ -31,12 +28,15 @@ jobs:
     # GTK 4.14+, libadwaita 1.6+ and gtk4-layer-shell are current on Arch; Ubuntu LTS lags.
     container: archlinux:base-devel
     steps:
+      # Runs before the checkout (git comes from pacman), so the key must not use
+      # hashFiles(): it would hash nothing. `pacman -Syu` always fetches current packages,
+      # the cache only saves downloads; restore the newest one and save a fresh one per run.
       - name: Cache pacman packages
         uses: actions/cache@v6
         with:
           path: /var/cache/pacman/pkg
-          key: pacman-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.run_id }}
-          restore-keys: pacman-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
+          key: pacman-${{ runner.os }}-${{ github.job }}-${{ github.run_id }}
+          restore-keys: pacman-${{ runner.os }}-${{ github.job }}-
 
       - name: Install system dependencies (Rust, mold, clang, nextest, GTK)
         run: |
@@ -59,7 +59,13 @@ jobs:
           install_args: mr-boxington
           cache: true
 
+      # Optional shared remote cache (set repository secrets to enable). The secrets are only
+      # visible to this step; pull requests get no token (mbx only writes from trusted CI
+      # pushes anyway, and reads work without it if the cache allows anonymous reads).
       - name: Configure mbx
+        env:
+          MBX_REMOTE_URL: ${{ secrets.MBX_REMOTE_URL }}
+          MBX_REMOTE_TOKEN: ${{ github.event_name != 'pull_request' && secrets.MBX_REMOTE_TOKEN || '' }}
         run: |
           mbx --version
           if [ -n "$MBX_REMOTE_URL" ]; then
@@ -147,13 +153,17 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     container: archlinux:base-devel
+    # Creating the GitHub release needs write access (the workflow default is read-only).
+    permissions:
+      contents: write
     steps:
+      # See the check job: no hashFiles() before the checkout.
       - name: Cache pacman packages
         uses: actions/cache@v6
         with:
           path: /var/cache/pacman/pkg
-          key: pacman-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.run_id }}
-          restore-keys: pacman-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
+          key: pacman-${{ runner.os }}-${{ github.job }}-${{ github.run_id }}
+          restore-keys: pacman-${{ runner.os }}-${{ github.job }}-
 
       - name: Install system dependencies
         run: |

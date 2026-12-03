@@ -136,27 +136,106 @@ fn file_name_for(settings: &TaskSettings, ctx: &NameContext, ext: &str) -> Strin
     if name.is_empty() {
         name = namepattern::parse("%ra{10}", ctx);
     }
+    // Always within the byte limit (sanitizing may be off), before the extension.
+    let name = namepattern::truncate_bytes(&name, namepattern::MAX_NAME_BYTES);
     format!("{name}.{ext}")
 }
 
-/// `dir/name.ext`, adding ` (2)`, ` (3)` … when the file exists.
-pub fn unique_path(dir: &Path, file_name: &str) -> PathBuf {
-    let p = dir.join(file_name);
-    if !p.exists() {
-        return p;
+/// `name.ext` for `n <= 1`, otherwise `name (n).ext`.
+fn numbered_name(file_name: &str, n: u32) -> String {
+    if n <= 1 {
+        return file_name.to_string();
     }
-    let stem = Path::new(file_name)
+    let p = Path::new(file_name);
+    let stem = p
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let ext = Path::new(file_name)
+    let ext = p
         .extension()
         .map(|s| format!(".{}", s.to_string_lossy()))
         .unwrap_or_default();
-    (2..)
-        .map(|i| dir.join(format!("{stem} ({i}){ext}")))
+    format!("{stem} ({n}){ext}")
+}
+
+/// `dir/name.ext`, adding ` (2)`, ` (3)` … when the file exists. Only a hint: prefer
+/// [`create_unique`] when the file is written by us, which claims the name atomically.
+pub fn unique_path(dir: &Path, file_name: &str) -> PathBuf {
+    (1..)
+        .map(|n| dir.join(numbered_name(file_name, n)))
         .find(|p| !p.exists())
         .unwrap()
+}
+
+/// Atomically create a new file `dir/name.ext` (or `name (2).ext`, … when taken), so two
+/// captures in the same second never overwrite each other. Never follows a symlink.
+pub fn create_unique(dir: &Path, file_name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    for n in 1..=10_000 {
+        let p = dir.join(numbered_name(file_name, n));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&p)
+        {
+            Ok(f) => return Ok((p, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!("no free file name for {file_name} in {}", dir.display()),
+    ))
+}
+
+/// Create `dir` (if needed) and write `data` to a new unique file in it.
+fn write_unique(dir: &Path, file_name: &str, data: &[u8]) -> Result<PathBuf> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    let (p, mut f) = create_unique(dir, file_name)?;
+    if let Err(e) = f.write_all(data) {
+        drop(f);
+        let _ = std::fs::remove_file(&p);
+        return Err(anyhow::Error::new(e).context(format!("writing {}", p.display())));
+    }
+    Ok(p)
+}
+
+/// A private directory for temporary files: `$XDG_RUNTIME_DIR/waylandshot`, or a per-user
+/// directory in the temp dir. Created with mode 0700; an existing one must be a real
+/// directory (not a symlink) owned by the current user.
+pub fn private_temp_dir() -> Result<PathBuf> {
+    let dir = match std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_dir())
+    {
+        Some(run) => run.join("waylandshot"),
+        // SAFETY: getuid never fails.
+        None => std::env::temp_dir().join(format!("waylandshot-{}", unsafe { libc::getuid() })),
+    };
+    ensure_private_dir(&dir)?;
+    Ok(dir)
+}
+
+fn ensure_private_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(anyhow::Error::new(e).context(format!("creating {}", dir.display()))),
+    }
+    let m = std::fs::symlink_metadata(dir)?;
+    if !m.file_type().is_dir() {
+        bail!("{} is not a directory", dir.display());
+    }
+    // SAFETY: getuid never fails.
+    if m.uid() != unsafe { libc::getuid() } {
+        bail!("{} is owned by another user", dir.display());
+    }
+    if m.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// Encode an image according to the task settings (with the size-limit fallback format).
@@ -273,17 +352,11 @@ pub async fn process_image(
     let mut file_path: Option<PathBuf> = None;
     if needs_file {
         let dir = screenshots_folder(&a.config.borrow(), &settings);
-        let path = unique_path(&dir, &file_name);
         let d = data.clone();
-        let p = path.clone();
-        match blocking(move || -> Result<()> {
-            std::fs::create_dir_all(p.parent().unwrap())?;
-            std::fs::write(&p, &d)?;
-            Ok(())
-        })
-        .await
-        {
-            Ok(()) => file_path = Some(path),
+        let name = file_name.clone();
+        // The name is claimed on the worker when the file is created (no exists() race).
+        match blocking(move || write_unique(&dir, &name, &d)).await {
+            Ok(path) => file_path = Some(path),
             Err(e) => return fail(&task, &settings, e.context("saving screenshot")),
         }
     }
@@ -311,8 +384,7 @@ pub async fn process_image(
         let _ = blocking(move || -> Result<()> {
             let t = crate::imgutil::thumbnail(&img2, s.thumbnail_width, s.thumbnail_height);
             let (d, _) = encode_image(&t, &settings2)?;
-            std::fs::create_dir_all(&dir)?;
-            std::fs::write(unique_path(&dir, &thumb_name), d)?;
+            write_unique(&dir, &thumb_name, &d)?;
             Ok(())
         })
         .await;
@@ -320,6 +392,9 @@ pub async fn process_image(
     update(&task, |t| t.file_path = file_path.clone());
 
     let mut data = data;
+    // Name and type of the uploaded file; an action with an output extension changes both.
+    let mut upload_name = file_name.clone();
+    let mut mime = format.mime().to_string();
     if ac.perform_actions
         && let Some(p) = &file_path
     {
@@ -327,10 +402,17 @@ pub async fn process_image(
         let p2 = p.clone();
         match blocking(move || run_actions(&actions, &p2)).await {
             Ok(Some(new_path)) => {
-                file_path = Some(new_path.clone());
                 if let Ok(d) = std::fs::read(&new_path) {
                     data = d;
+                    if let Some(n) = new_path.file_name() {
+                        upload_name = n.to_string_lossy().into_owned();
+                    }
+                    mime = mime_guess::from_path(&new_path)
+                        .first_or_octet_stream()
+                        .essence_str()
+                        .to_string();
                 }
+                file_path = Some(new_path);
             }
             Ok(None) => {
                 if let Ok(d) = std::fs::read(p) {
@@ -339,7 +421,10 @@ pub async fn process_image(
             }
             Err(e) => notify::error("Action failed", &e.to_string()),
         }
-        update(&task, |t| t.file_path = file_path.clone());
+        update(&task, |t| {
+            t.file_path = file_path.clone();
+            t.name = upload_name.clone();
+        });
     }
     if let Some(p) = &file_path {
         if ac.copy_file_to_clipboard {
@@ -370,17 +455,25 @@ pub async fn process_image(
 
     if ac.upload_image_to_host {
         if ac.show_before_upload_window
-            && !crate::ui::dialogs::before_upload(&a, &file_name, Some(&img)).await
+            && !crate::ui::dialogs::before_upload(&a, &upload_name, Some(&img)).await
         {
             return finish_local(&task, &settings, file_path);
         }
-        let name = file_name.clone();
-        let mime = format.mime().to_string();
+        // An action may have turned the image into something else (e.g. a PDF).
+        let category = if mime.starts_with("image/") {
+            Category::Image
+        } else {
+            Category::File
+        };
         let result = upload_with_task(
             &task,
             &settings,
-            Category::Image,
-            Payload::File { data, name, mime },
+            category,
+            Payload::File {
+                data,
+                name: upload_name,
+                mime,
+            },
         )
         .await;
         match result {
@@ -769,7 +862,7 @@ async fn after_upload(
         })
         .await;
         match res {
-            Ok(open) if !open.is_empty() => notify::open_uri(&open),
+            Ok(open) if !open.is_empty() => notify::open_url(&open),
             Ok(_) => {}
             Err(e) => notify::error("Sharing failed", &format!("{e:#}")),
         }
@@ -778,7 +871,7 @@ async fn after_upload(
         crate::clipboard::set_text(&clipboard_text(settings, &r, file.as_deref()));
     }
     if au.open_url && !url.is_empty() {
-        notify::open_uri(&url);
+        notify::open_url(&url);
     }
     if au.show_qr_code && !url.is_empty() {
         crate::tools::qr::open_qr_window(&a.gtk, Some(url.clone()));
@@ -936,16 +1029,17 @@ pub async fn upload_from_url(url: String, settings: TaskSettings) {
     .await;
     match res {
         Ok((data, name)) => {
-            let dir = std::env::temp_dir().join("waylandshot-downloads");
-            let _ = std::fs::create_dir_all(&dir);
-            let path = unique_path(
-                &dir,
-                &namepattern::sanitize_file_name(&urlencoding::decode(&name).unwrap_or_default()),
-            );
-            if let Err(e) = std::fs::write(&path, data) {
-                return notify::error("Download failed", &e.to_string());
-            }
-            upload_file(path, settings).await;
+            let name =
+                namepattern::sanitize_file_name(&urlencoding::decode(&name).unwrap_or_default());
+            // Private (0700) directory and an exclusively created file: no shared /tmp path
+            // another user could pre-create or symlink.
+            let path =
+                match blocking(move || write_unique(&private_temp_dir()?, &name, &data)).await {
+                    Ok(p) => p,
+                    Err(e) => return notify::error("Download failed", &format!("{e:#}")),
+                };
+            upload_file(path.clone(), settings).await;
+            let _ = std::fs::remove_file(&path);
         }
         Err(e) => notify::error("Download failed", &format!("{e:#}")),
     }
@@ -1078,4 +1172,84 @@ fn recording_thumbnail(path: &Path) -> Option<RgbaImage> {
         image::load_from_memory(&out.stdout).ok()?
     };
     Some(crate::imgutil::thumbnail(&img.to_rgba8(), 256, 256))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "ws-task-test-{tag}-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn numbered_names() {
+        assert_eq!(numbered_name("a.png", 1), "a.png");
+        assert_eq!(numbered_name("a.png", 2), "a (2).png");
+        assert_eq!(numbered_name("a.tar.gz", 3), "a.tar (3).gz");
+        assert_eq!(numbered_name("noext", 2), "noext (2)");
+    }
+
+    #[test]
+    fn create_unique_claims_new_names() {
+        let d = temp_dir("unique");
+        let (p1, _) = create_unique(&d, "shot.png").unwrap();
+        let (p2, _) = create_unique(&d, "shot.png").unwrap();
+        let p3 = write_unique(&d, "shot.png", b"data").unwrap();
+        assert_eq!(p1, d.join("shot.png"));
+        assert_eq!(p2, d.join("shot (2).png"));
+        assert_eq!(p3, d.join("shot (3).png"));
+        assert_eq!(std::fs::read(&p3).unwrap(), b"data");
+        assert_eq!(unique_path(&d, "shot.png"), d.join("shot (4).png"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn create_unique_does_not_follow_symlinks() {
+        let d = temp_dir("symlink");
+        let target = d.join("target");
+        std::os::unix::fs::symlink(&target, d.join("x.png")).unwrap();
+        let (p, _) = create_unique(&d, "x.png").unwrap();
+        assert_eq!(p, d.join("x (2).png"));
+        assert!(!target.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn private_dir_is_0700_and_symlinks_are_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp_dir("private");
+        let p = d.join("priv");
+        ensure_private_dir(&p).unwrap();
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        // Loose permissions on an existing directory are tightened.
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_private_dir(&p).unwrap();
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let link = d.join("link");
+        std::os::unix::fs::symlink(&p, &link).unwrap();
+        assert!(ensure_private_dir(&link).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn file_names_are_truncated_by_bytes() {
+        let mut s = TaskSettings::default();
+        s.upload.name_pattern = "日本語".repeat(100);
+        for sanitize in [true, false] {
+            s.upload.replace_problematic_characters = sanitize;
+            let n = file_name_for(&s, &NameContext::default(), "png");
+            assert!(n.ends_with(".png"), "{n}");
+            assert!(n.len() <= namepattern::MAX_NAME_BYTES + ".png".len(), "{n}");
+            assert!(n.len() > 150, "{n}");
+        }
+    }
 }

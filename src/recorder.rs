@@ -8,12 +8,29 @@ use anyhow::{Context, Result, bail};
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use std::cell::Cell;
+use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::time::Instant;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How much recorder stderr is kept for error messages.
+const STDERR_TAIL_BYTES: usize = 16 * 1024;
+/// Time the recorder gets to finalise the file after SIGINT before it is killed.
+const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+/// Same, when the application quits (blocks the main thread).
+const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct Recording {
-    child: Child,
+    /// The recorder process; `None` once it has been stopped and reaped.
+    child: Option<Child>,
+    /// Last [`STDERR_TAIL_BYTES`] of the recorder's stderr, drained by a background thread
+    /// so the recorder never blocks on a full pipe.
+    stderr_tail: Arc<Mutex<Vec<u8>>>,
+    stderr_done: Option<std::sync::mpsc::Receiver<()>>,
     /// File the recorder writes to.
     raw_path: PathBuf,
     /// Final output (GIF path for GIF recordings).
@@ -22,7 +39,9 @@ pub struct Recording {
     pub settings: TaskSettings,
     pub started: Instant,
     windows: Vec<gtk::Window>,
-    timer: Option<glib::SourceId>,
+    /// Elapsed-time timer. The callback clears it before it ends itself, so a source that
+    /// already finished is never removed again (removing it twice panics).
+    timer: Rc<Cell<Option<glib::SourceId>>>,
     /// Portal recordings capture a whole monitor: (region relative to it, monitor size) to crop.
     crop: Option<((i32, i32, i32, i32), (i32, i32))>,
 }
@@ -170,15 +189,39 @@ impl Recording {
             portal && output.is_none(),
             args.join(" ")
         );
-        let child = Command::new(&prog)
-            .args(&args)
+        let parent = std::process::id() as libc::pid_t;
+        let mut cmd = Command::new(&prog);
+        cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .with_context(|| format!("starting {prog}"))?;
+            .stderr(Stdio::piped());
+        // SAFETY: only async-signal-safe calls (prctl, getppid) between fork and exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                // Finalise and stop the recorder if WaylandShot dies without stopping it.
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGINT as libc::c_ulong) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    return Err(std::io::Error::other("parent exited"));
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().with_context(|| format!("starting {prog}"))?;
+        let stderr_tail = Arc::new(Mutex::new(Vec::new()));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        if let Some(stderr) = child.stderr.take() {
+            let tail = stderr_tail.clone();
+            std::thread::spawn(move || {
+                drain_stderr(stderr, &tail);
+                let _ = done_tx.send(());
+            });
+        }
         let mut rec = Recording {
-            child,
+            child: Some(child),
+            stderr_tail,
+            stderr_done: Some(done_rx),
             raw_path,
             final_path: if gif {
                 final_path.with_extension("gif")
@@ -189,7 +232,7 @@ impl Recording {
             settings,
             started: Instant::now(),
             windows: Vec::new(),
-            timer: None,
+            timer: Rc::new(Cell::new(None)),
             crop: None,
         };
         if portal
@@ -209,44 +252,59 @@ impl Recording {
         rec.windows.push(toolbar);
         let started = rec.started;
         let max = rec.settings.recording.max_duration_secs;
-        rec.timer = Some(glib::timeout_add_local(
-            std::time::Duration::from_millis(500),
+        let timer = rec.timer.clone();
+        rec.timer.set(Some(glib::timeout_add_local(
+            Duration::from_millis(500),
             move || {
                 let secs = started.elapsed().as_secs();
                 time_label.set_text(&format!("{:02}:{:02}", secs / 60, secs % 60));
                 if max > 0 && secs >= max as u64 {
+                    // The source ends itself by returning Break: forget its id first so
+                    // stop() does not remove it a second time.
+                    timer.take();
                     crate::app::app().stop_recording(false);
                     return glib::ControlFlow::Break;
                 }
                 glib::ControlFlow::Continue
             },
-        ));
+        )));
         Ok(rec)
     }
 
-    /// Stop the recorder gracefully (SIGINT so the container is finalised) and wait for it.
-    /// Returns the final file, or None when aborted.
-    pub async fn stop(mut self, abort: bool) -> Result<Option<PathBuf>> {
+    fn remove_ui(&mut self) {
         if let Some(t) = self.timer.take() {
             t.remove();
         }
         for w in self.windows.drain(..) {
             w.close();
         }
-        unsafe {
-            libc::kill(self.child.id() as i32, libc::SIGINT);
+    }
+
+    /// The recorder's stderr tail (waits briefly for the reader thread to reach EOF).
+    fn stderr_text(&mut self) -> String {
+        if let Some(rx) = self.stderr_done.take() {
+            let _ = rx.recv_timeout(Duration::from_millis(500));
         }
-        let mut child = self.child;
-        let status = crate::task::blocking(move || {
-            let out = child.wait();
-            let mut err = String::new();
-            if let Some(mut e) = child.stderr.take() {
-                use std::io::Read;
-                let _ = e.read_to_string(&mut err);
+        let tail = self
+            .stderr_tail
+            .lock()
+            .map(|t| t.clone())
+            .unwrap_or_default();
+        String::from_utf8_lossy(&tail).into_owned()
+    }
+
+    /// Stop the recorder gracefully (SIGINT so the container is finalised) and wait for it.
+    /// Returns the final file, or None when aborted.
+    pub async fn stop(mut self, abort: bool) -> Result<Option<PathBuf>> {
+        self.remove_ui();
+        if let Some(mut child) = self.child.take() {
+            let status =
+                crate::task::blocking(move || interrupt_and_wait(&mut child, STOP_TIMEOUT)).await;
+            if let Err(e) = status {
+                log::warn!("Waiting for the recorder failed: {e}");
             }
-            (out, err)
-        })
-        .await;
+        }
+        let err = self.stderr_text();
         if abort {
             let _ = std::fs::remove_file(&self.raw_path);
             return Ok(None);
@@ -254,7 +312,9 @@ impl Recording {
         if !self.raw_path.exists() {
             bail!(
                 "Recording failed: {}",
-                status.1.lines().last().unwrap_or("no output file")
+                err.lines()
+                    .rfind(|l| !l.trim().is_empty())
+                    .unwrap_or("no output file")
             );
         }
         if let Some((region, monitor)) = self.crop {
@@ -292,7 +352,65 @@ impl Recording {
             })?;
             let _ = std::fs::remove_file(&self.raw_path);
         }
-        Ok(Some(self.final_path))
+        Ok(Some(std::mem::take(&mut self.final_path)))
+    }
+}
+
+impl Drop for Recording {
+    /// A recording dropped without [`Recording::stop`] (application quit, cancelled future):
+    /// stop the recorder synchronously so it finalises the file and does not outlive us.
+    fn drop(&mut self) {
+        self.remove_ui();
+        if let Some(mut child) = self.child.take() {
+            match interrupt_and_wait(&mut child, QUIT_TIMEOUT) {
+                Ok(_) => log::info!("Recording stopped; kept at {}", self.raw_path.display()),
+                Err(e) => log::warn!("Stopping the recorder failed: {e}"),
+            }
+        }
+    }
+}
+
+/// Keep the last [`STDERR_TAIL_BYTES`] of `r` in `tail` until EOF.
+fn drain_stderr(mut r: impl Read, tail: &Mutex<Vec<u8>>) {
+    let mut buf = [0u8; 4096];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Ok(mut t) = tail.lock() {
+                    t.extend_from_slice(&buf[..n]);
+                    if t.len() > STDERR_TAIL_BYTES {
+                        let cut = t.len() - STDERR_TAIL_BYTES;
+                        t.drain(..cut);
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+}
+
+/// SIGINT (so the container is finalised), wait up to `timeout`, then SIGKILL.
+fn interrupt_and_wait(child: &mut Child, timeout: Duration) -> std::io::Result<ExitStatus> {
+    if let Some(st) = child.try_wait()? {
+        return Ok(st);
+    }
+    // SAFETY: kill(2) on our own child, which has not been reaped yet.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(st) = child.try_wait()? {
+            return Ok(st);
+        }
+        if Instant::now() >= deadline {
+            log::warn!("Recorder still running {timeout:?} after SIGINT; killing it");
+            let _ = child.kill();
+            return child.wait();
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -452,6 +570,38 @@ mod tests {
         assert_eq!(p, "wf-recorder");
         assert_eq!(a[..2], ["-g".to_string(), "10,20 300x200".to_string()]);
         assert!(a.contains(&"-a".to_string()));
+    }
+
+    #[test]
+    fn stderr_tail_is_bounded() {
+        let data: Vec<u8> = (0..STDERR_TAIL_BYTES * 3)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let tail = Mutex::new(Vec::new());
+        drain_stderr(&data[..], &tail);
+        let t = tail.into_inner().unwrap();
+        assert_eq!(t[..], data[data.len() - STDERR_TAIL_BYTES..]);
+    }
+
+    #[test]
+    fn interrupt_kills_after_timeout() {
+        // A process ignoring SIGINT is killed once the timeout expires.
+        let mut child = Command::new("sh")
+            .args(["-c", "trap '' INT; sleep 30"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let t = Instant::now();
+        let st = interrupt_and_wait(&mut child, Duration::from_millis(200)).unwrap();
+        assert!(!st.success());
+        assert!(t.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn interrupt_stops_cooperative_child() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let st = interrupt_and_wait(&mut child, Duration::from_secs(10)).unwrap();
+        assert!(!st.success());
     }
 
     #[test]

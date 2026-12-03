@@ -122,17 +122,25 @@ impl Screenshot {
 }
 
 /// Outputs (monitors) in layout coordinates. Uses compositor IPC when available, GDK otherwise
-/// (GDK must be initialised, i.e. call from the GTK main thread).
+/// (GDK is not thread-safe: call from the GTK main thread).
 pub fn outputs() -> Vec<OutputInfo> {
+    outputs_or(&gdk_outputs())
+}
+
+/// Outputs from compositor IPC, falling back to `gdk` (a [`gdk_outputs`] snapshot taken on the
+/// main thread). Safe on worker threads.
+pub fn outputs_or(gdk: &[OutputInfo]) -> Vec<OutputInfo> {
     let comp = Compositor::detect();
     if let Ok(o) = comp.outputs()
         && !o.is_empty()
     {
         return o;
     }
-    gdk_outputs()
+    gdk.to_vec()
 }
 
+/// Monitors as GDK sees them. Main thread only; pass the result to the `capture_*` functions,
+/// which run on worker threads.
 pub fn gdk_outputs() -> Vec<OutputInfo> {
     use gtk::prelude::*;
     let Some(display) = gtk::gdk::Display::default() else {
@@ -162,9 +170,9 @@ pub fn layout_bounds(outputs: &[OutputInfo]) -> Rect {
         .unwrap_or_default()
 }
 
-/// Capture the whole layout (all monitors).
-pub fn capture_full(cursor: bool) -> Result<Screenshot> {
-    let outs = outputs();
+/// Capture the whole layout (all monitors). `gdk`: see [`gdk_outputs`].
+pub fn capture_full(cursor: bool, gdk: &[OutputInfo]) -> Result<Screenshot> {
+    let outs = outputs_or(gdk);
     let bounds = layout_bounds(&outs);
     let image = backend::Backend::current().capture(backend::Target::All, cursor)?;
     // Some backends (portal on GNOME with mixed DPI) return a single scaled image of the
@@ -178,7 +186,7 @@ pub fn capture_full(cursor: bool) -> Result<Screenshot> {
 }
 
 /// Capture a layout rectangle.
-pub fn capture_rect(r: Rect, cursor: bool) -> Result<Screenshot> {
+pub fn capture_rect(r: Rect, cursor: bool, gdk: &[OutputInfo]) -> Result<Screenshot> {
     if r.is_empty() {
         bail!("Empty capture region");
     }
@@ -187,7 +195,7 @@ pub fn capture_rect(r: Rect, cursor: bool) -> Result<Screenshot> {
         let image = backend.capture(backend::Target::Region(r), cursor)?;
         return Ok(Screenshot { image, area: r });
     }
-    let full = capture_full(cursor)?;
+    let full = capture_full(cursor, gdk)?;
     let image = full
         .crop(&r)
         .ok_or_else(|| anyhow::anyhow!("Region is outside of the screen"))?;
@@ -195,7 +203,7 @@ pub fn capture_rect(r: Rect, cursor: bool) -> Result<Screenshot> {
 }
 
 /// Capture a single output by name.
-pub fn capture_output(out: &OutputInfo, cursor: bool) -> Result<Screenshot> {
+pub fn capture_output(out: &OutputInfo, cursor: bool, gdk: &[OutputInfo]) -> Result<Screenshot> {
     let backend = backend::Backend::current();
     if backend.supports_region() && !out.name.is_empty() {
         let image = backend.capture(backend::Target::Output(out.name.clone()), cursor)?;
@@ -204,7 +212,7 @@ pub fn capture_output(out: &OutputInfo, cursor: bool) -> Result<Screenshot> {
             area: out.rect,
         });
     }
-    capture_rect(out.rect, cursor)
+    capture_rect(out.rect, cursor, gdk)
 }
 
 /// Monitor under the cursor (or focused monitor).
@@ -225,10 +233,13 @@ pub fn active_output() -> Option<OutputInfo> {
 }
 
 /// Capture the active window. Returns the screenshot and window info (for %t / %pn).
-pub fn capture_active_window(cursor: bool) -> Result<(Screenshot, Option<WindowInfo>)> {
+pub fn capture_active_window(
+    cursor: bool,
+    gdk: &[OutputInfo],
+) -> Result<(Screenshot, Option<WindowInfo>)> {
     let comp = Compositor::detect();
     if let Some(w) = comp.active_window() {
-        let shot = capture_rect(w.rect, cursor)?;
+        let shot = capture_rect(w.rect, cursor, gdk)?;
         return Ok((shot, Some(w)));
     }
     if comp == Compositor::Niri {
