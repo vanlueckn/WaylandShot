@@ -59,6 +59,7 @@ impl App {
         for l in self.task_listeners.borrow().iter() {
             l(t, false);
         }
+        // The tray only updates when the busy state actually flips (see TrayHandle::set_busy).
         if let Some(tray) = self.tray.borrow().as_ref() {
             let busy = self.tasks.borrow().iter().any(|t| {
                 matches!(
@@ -129,12 +130,23 @@ impl App {
         if let Some(tray) = self.tray.borrow().as_ref() {
             tray.set_recording(false);
         }
-        glib_spawn(async move {
+        self.spawn_held(async move {
             match rec.stop(abort).await {
                 Ok(Some(path)) => crate::task::process_recording(path, settings).await,
                 Ok(None) => {}
                 Err(e) => crate::notify::error("Screen recording failed", &format!("{e:#}")),
             }
+        });
+    }
+
+    /// Run a job future on the main loop, keeping the application alive until it finishes
+    /// (a cold-started `waylandshot region` would otherwise exit before the job runs when
+    /// "run in background" is off).
+    pub fn spawn_held<F: std::future::Future<Output = ()> + 'static>(&self, f: F) {
+        let guard = self.gtk.hold();
+        glib_spawn(async move {
+            f.await;
+            drop(guard);
         });
     }
 
@@ -170,13 +182,14 @@ impl App {
 
     pub fn run_job_with(&self, job: Job, hotkey: Option<&HotkeySetting>, args: Vec<String>) {
         let settings = self.config.borrow().task_settings_for(hotkey);
-        glib_spawn(crate::jobs::run(job, settings, args));
+        self.spawn_held(crate::jobs::run(job, settings, args));
     }
 
     pub fn quit(&self) {
-        if self.is_recording() {
-            self.stop_recording(true);
-        }
+        // Dropping the recording stops the recorder synchronously (SIGINT, then SIGKILL after
+        // a short timeout), so it never outlives the application.
+        let rec = self.recording.borrow_mut().take();
+        drop(rec);
         if let Some(t) = self.tray.borrow_mut().take() {
             t.shutdown();
         }
@@ -252,8 +265,11 @@ pub fn parse_command(args: &[String], cwd: Option<PathBuf>) -> Result<Command, S
                 let args = rest
                     .iter()
                     .map(|a| {
-                        if PathBuf::from(a).exists() || a.contains('/') {
-                            abs(a).to_string_lossy().into_owned()
+                        // Relative paths are relative to the caller's working directory,
+                        // not the running instance's.
+                        let p = abs(a);
+                        if p.exists() || a.contains('/') {
+                            p.to_string_lossy().into_owned()
                         } else {
                             a.clone()
                         }
@@ -291,7 +307,7 @@ fn handle_command(app: &App, cmd: Command) {
         }
         Command::Upload(files) => {
             let settings = app.config.borrow().app.default_task.clone();
-            glib_spawn(async move {
+            app.spawn_held(async move {
                 for f in files {
                     if f.is_dir() {
                         crate::task::upload_folder(f, settings.clone()).await;
@@ -303,11 +319,11 @@ fn handle_command(app: &App, cmd: Command) {
         }
         Command::UploadText(t) => {
             let settings = app.config.borrow().app.default_task.clone();
-            glib_spawn(crate::task::upload_text(t, settings));
+            app.spawn_held(crate::task::upload_text(t, settings));
         }
         Command::Shorten(u) => {
             let settings = app.config.borrow().app.default_task.clone();
-            glib_spawn(crate::task::shorten_url(u, settings));
+            app.spawn_held(crate::task::shorten_url(u, settings));
         }
         Command::Import(files) => {
             for f in files {
@@ -500,6 +516,36 @@ mod tests {
         assert_eq!(
             parse_command(&args(&["x.sxcu"]), Some(PathBuf::from("/d"))),
             Ok(Command::Import(vec![PathBuf::from("/d/x.sxcu")]))
+        );
+    }
+
+    #[test]
+    fn job_paths_resolve_against_caller_cwd() {
+        let dir = std::env::temp_dir().join(format!("ws-cwd-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("only-in-caller-cwd.png"), b"x").unwrap();
+        let parsed = parse_command(
+            &args(&[
+                "file-upload",
+                "only-in-caller-cwd.png",
+                "sub/x.png",
+                "plain",
+            ]),
+            Some(dir.clone()),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            parsed,
+            Ok(Command::Job(
+                Job::FileUpload,
+                vec![
+                    dir.join("only-in-caller-cwd.png")
+                        .to_string_lossy()
+                        .into_owned(),
+                    dir.join("sub/x.png").to_string_lossy().into_owned(),
+                    "plain".into(),
+                ]
+            ))
         );
     }
 }

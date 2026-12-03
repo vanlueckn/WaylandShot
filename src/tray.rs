@@ -277,6 +277,9 @@ impl ksni::Tray for WsTray {
 
 pub struct TrayHandle {
     handle: ksni::blocking::Handle<WsTray>,
+    /// Last busy state sent to the tray: every `update` is a blocking round trip that
+    /// rebuilds the menu, so it is only sent when the state flips.
+    busy: std::cell::Cell<bool>,
 }
 
 impl TrayHandle {
@@ -293,11 +296,9 @@ impl TrayHandle {
         self.handle.update(move |t| t.snap.recording = on);
     }
     pub fn set_busy(&self, on: bool) {
-        self.handle.update(move |t| {
-            if t.snap.busy != on {
-                t.snap.busy = on;
-            }
-        });
+        if self.busy.replace(on) != on {
+            self.handle.update(move |t| t.snap.busy = on);
+        }
     }
     pub fn shutdown(self) {
         let _ = self.handle.shutdown();
@@ -322,7 +323,10 @@ pub fn start(cfg: &Config) -> Option<TrayHandle> {
             handle_cmd(cmd);
         }
     });
-    Some(TrayHandle { handle })
+    Some(TrayHandle {
+        handle,
+        busy: std::cell::Cell::new(false),
+    })
 }
 
 fn handle_cmd(cmd: TrayCmd) {
