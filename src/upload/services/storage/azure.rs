@@ -148,7 +148,15 @@ impl Service for Azure {
                 .put(&blob_url)
                 .header("Authorization", format!("SharedKey {account}:{sig}"))
         } else {
-            http::client().put(format!("{blob_url}?{sas}"))
+            let mut signed_url =
+                reqwest::Url::parse(&blob_url).context("invalid Azure blob URL")?;
+            {
+                let mut qp = signed_url.query_pairs_mut();
+                for (k, v) in url::form_urlencoded::parse(sas.as_bytes()) {
+                    qp.append_pair(&k, &v);
+                }
+            }
+            http::client().put(signed_url)
         };
         for (k, v) in ms_headers {
             rb = rb.header(k, v);
