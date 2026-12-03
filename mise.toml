@@ -2,6 +2,7 @@
 # shares compiled work across every checkout; plain `cargo` runs through it.
 [tools]
 mr-boxington = "latest"
+cargo-deny = "0.22.2"
 
 [wrappers]
 cargo = { command = "mbx", env = { MBX_CARGO_SHIM_MODE = "1" } }
@@ -14,6 +15,9 @@ run = "cargo nextest run"
 
 [tasks.lint]
 run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings"]
+
+[tasks.deny]
+run = "cargo-deny check"
 
 [tasks.release]
 run = "cargo build --profile dist"

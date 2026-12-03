@@ -128,7 +128,7 @@ impl SigV4<'_> {
     }
 }
 
-/// (scheme, host[:port], canonical URI path) for an object.
+/// (scheme, host\[:port\], canonical URI path) for an object.
 pub(crate) fn object_location(
     endpoint: &str,
     region: &str,
