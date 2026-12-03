@@ -7,6 +7,9 @@ pub mod http;
 pub mod oauth;
 pub mod services;
 
+#[cfg(test)]
+mod live_tests;
+
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
