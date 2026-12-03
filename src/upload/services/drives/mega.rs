@@ -100,6 +100,13 @@ fn a32_to_bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_be_bytes()).collect()
 }
 
+/// Fixed plaintext block defined by MEGA's legacy (v1) login protocol. It is
+/// not a key: it is the block that gets encrypted with the password-derived
+/// keys, so it must stay byte-for-byte identical to the official clients.
+const V1_KEY_SEED: [u8; 16] = [
+    0x93, 0xC4, 0x67, 0xE3, 0x7D, 0xB0, 0xC7, 0xA4, 0xD1, 0xBE, 0x3F, 0x81, 0x01, 0x52, 0xCB, 0x56,
+];
+
 /// Legacy (v1) password key: 65536 rounds of AES over the password-derived keys.
 fn prepare_key_v1(password: &[u8]) -> [u8; 16] {
     let words = str_to_a32(password);
@@ -111,10 +118,7 @@ fn prepare_key_v1(password: &[u8]) -> [u8; 16] {
             cipher(&a32_to_bytes(&k))
         })
         .collect();
-    let mut pkey = [0u8; 16];
-    pkey.copy_from_slice(&a32_to_bytes(&[
-        0x93C467E3, 0x7DB0C7A4, 0xD1BE3F81, 0x0152CB56,
-    ]));
+    let mut pkey = V1_KEY_SEED;
     for _ in 0..0x10000 {
         for c in &ciphers {
             c.encrypt_block(Block::from_mut_slice(&mut pkey));
@@ -373,8 +377,7 @@ fn login(api: &mut Api, cfg: &mut Value) -> Result<()> {
                 .context("no salt in prelogin response")?,
         )?;
         let dk = pbkdf2_sha512(password.as_bytes(), &salt, 100_000, 32);
-        let mut pk = [0u8; 16];
-        pk.copy_from_slice(&dk[..16]);
+        let pk: [u8; 16] = dk[..16].try_into().context("derived key too short")?;
         (pk, b64e(&dk[16..32]))
     } else {
         let pk = prepare_key_v1(password.as_bytes());
@@ -752,6 +755,12 @@ mod tests {
         assert_eq!(c.modpow(&d, &(&p * &q)), BigUint::from(65u32));
         assert!(decrypt_csid(&privk, &mpi(&c)).is_err()); // too short for a session id
         assert!(parse_mpis(&[0, 16, 1], 1).is_err());
+    }
+
+    #[test]
+    fn v1_key_seed_matches_protocol() {
+        let words = [0x93C467E3, 0x7DB0C7A4, 0xD1BE3F81, 0x0152CB56];
+        assert_eq!(V1_KEY_SEED.as_slice(), a32_to_bytes(&words).as_slice());
     }
 
     #[test]
