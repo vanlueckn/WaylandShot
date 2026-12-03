@@ -463,6 +463,8 @@ pub fn open_hash_checker(app: &adw::Application, file: Option<PathBuf>) {
     let compute = gtk::Button::builder()
         .label("Compute")
         .css_classes(["suggested-action"])
+        // Enabled once a file is chosen (hashing then runs and re-enables it).
+        .sensitive(false)
         .build();
     let cancel_btn = gtk::Button::builder()
         .label("Cancel")

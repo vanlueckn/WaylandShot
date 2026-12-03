@@ -38,7 +38,7 @@ pub async fn quick_task_menu(app: &App) -> Option<AfterCaptureTasks> {
         ),
         (
             "Save and copy",
-            "edit-copy-symbolic",
+            "document-save-as-symbolic",
             vec!["save_image_to_file", "copy_image_to_clipboard"],
         ),
         (

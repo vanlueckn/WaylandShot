@@ -249,7 +249,7 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
         .text("-thumbnail")
         .build();
     let outdir = adw::EntryRow::builder()
-        .title("Output folder (empty = next to source)")
+        .title("Output folder (leave empty to save next to each image)")
         .build();
     let browse = gtk::Button::builder()
         .icon_name("folder-open-symbolic")

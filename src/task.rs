@@ -701,6 +701,16 @@ async fn upload_with_task(
         (cfg.uploaders.clone(), cfg.app.retry_upload_count, sec)
     };
     let host = host_name(&dest, &uploaders);
+    // Fail with a pointer to the fix instead of the service's own low-level error (and
+    // without retrying) when the destination is missing its settings and nothing else can
+    // take over.
+    let configured = upload::resolve(&dest, &uploaders).is_none_or(|r| {
+        let s = r.service();
+        s.is_configured(&uploaders.service(s.id()))
+    });
+    if !configured && secondaries.is_empty() {
+        bail!("{host} is not set up yet. Set it up in Destinations, or pick another host.");
+    }
     // Progress reporting from the worker thread, throttled to changes of at least 1% or
     // 100 ms so the main loop is not flooded.
     let (ptx, prx) = async_channel::unbounded::<f64>();

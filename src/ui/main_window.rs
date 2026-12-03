@@ -236,7 +236,7 @@ fn section_heading(text: &str) -> gtk::Label {
 
 /// Primary menu: settings, history and about live here, the sidebar keeps the actions.
 fn primary_menu(win: &adw::ApplicationWindow) -> gtk::MenuButton {
-    let entries: [(&str, fn()); 8] = [
+    let entries: [(&str, fn()); 7] = [
         ("preferences", || {
             crate::ui::settings::open_app_settings(&app())
         }),
@@ -244,7 +244,6 @@ fn primary_menu(win: &adw::ApplicationWindow) -> gtk::MenuButton {
             crate::ui::settings::open_task_settings(&app(), None)
         }),
         ("hotkeys", || crate::ui::hotkeys::open(&app())),
-        ("destinations", || crate::ui::destinations::open(&app())),
         ("history", || crate::ui::history::open(&app(), false)),
         ("image-history", || crate::ui::history::open(&app(), true)),
         ("screenshots-folder", || {
@@ -266,7 +265,6 @@ fn primary_menu(win: &adw::ApplicationWindow) -> gtk::MenuButton {
     settings.append(Some("_Preferences"), Some("win.preferences"));
     settings.append(Some("_Task Settings"), Some("win.task-settings"));
     settings.append(Some("_Hotkeys"), Some("win.hotkeys"));
-    settings.append(Some("_Destinations"), Some("win.destinations"));
     menu.append_section(None, &settings);
     let open = gtk::gio::Menu::new();
     open.append(Some("_History"), Some("win.history"));

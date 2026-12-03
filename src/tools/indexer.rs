@@ -580,6 +580,16 @@ pub fn open_indexer(app: &adw::Application, folder: Option<PathBuf>) {
     let refresh = gtk::Button::with_label("Index");
     refresh.add_css_class("suggested-action");
     header.pack_end(&refresh);
+    // Nothing to index until a folder is chosen.
+    refresh.set_sensitive(false);
+    {
+        let refresh = refresh.downgrade();
+        folder_row.connect_subtitle_notify(move |_| {
+            if let Some(r) = refresh.upgrade() {
+                r.set_sensitive(true);
+            }
+        });
+    }
     let save = icon_button("document-save-symbolic", "Save…");
     let copy = icon_button("edit-copy-symbolic", "Copy");
     let upload = icon_button("document-send-symbolic", "Upload");

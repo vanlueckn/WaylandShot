@@ -337,8 +337,8 @@ pub fn task_pages(
     s: &Shared<TaskSettings>,
     edited_later: Rc<dyn Fn()>,
 ) -> Vec<adw::PreferencesPage> {
-    // General
-    let general = page("General", "preferences-system-symbolic");
+    // Notifications and output ("General" is taken by Preferences).
+    let general = page("Feedback", "preferences-system-notifications-symbolic");
     let g = group("Notifications", "");
     g.add(&switch(
         s,
