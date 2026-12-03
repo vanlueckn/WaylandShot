@@ -21,6 +21,9 @@ const CSS: &str = r#"
 .sidebar-menu button { padding: 8px 12px; font-weight: normal; }
 .sidebar-menu separator { margin: 6px 12px; }
 .thumb-frame { background: alpha(@window_fg_color, 0.05); border-radius: 8px; }
+window.ws-floating-toolbar { background: transparent; }
+.ws-floating-bar { border-radius: 999px; padding: 4px 4px 4px 14px; }
+.ws-floating-bar button { border-radius: 999px; }
 "#;
 
 pub fn install_css() {

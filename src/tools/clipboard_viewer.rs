@@ -76,6 +76,8 @@ struct Ui {
     files: gtk::ListBox,
     info: gtk::Label,
     upload: gtk::Button,
+    /// Back from a format's raw bytes to the preview; only useful while raw data is shown.
+    show_preview: gtk::Button,
     content: RefCell<Content>,
     mimes: RefCell<Vec<String>>,
 }
@@ -172,6 +174,7 @@ impl Ui {
                     .build(),
             );
         }
+        self.show_preview.set_sensitive(false);
         *self.mimes.borrow_mut() = mimes.clone();
 
         let deser = formats.union_deserialize_types();
@@ -374,8 +377,10 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
         .build();
     header.pack_start(&refresh);
 
+    // No selection: a highlighted row would read as "showing this format" while the preview
+    // is shown; the raw view names its format in its own title.
     let formats = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::Single)
+        .selection_mode(gtk::SelectionMode::None)
         .css_classes(["navigation-sidebar"])
         .build();
     let side = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -388,13 +393,26 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
             .build(),
     );
     side.append(
+        &gtk::Label::builder()
+            .label("Click a format to see its raw data.")
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["caption", "dim-label"])
+            .margin_start(8)
+            .build(),
+    );
+    side.append(
         &gtk::ScrolledWindow::builder()
             .child(&formats)
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build(),
     );
-    let show_content = gtk::Button::builder().label("Show content").build();
+    let show_content = gtk::Button::builder()
+        .label("Show Preview")
+        .tooltip_text("Back to the preview of the clipboard content")
+        .sensitive(false)
+        .build();
     side.append(&show_content);
     side.set_width_request(240);
 
@@ -479,6 +497,7 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
         files,
         info,
         upload: upload.clone(),
+        show_preview: show_content.clone(),
         content: RefCell::new(Content::Empty),
         mimes: RefCell::new(Vec::new()),
     });
@@ -493,7 +512,7 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
     let w = weak.clone();
     show_content.connect_clicked(move |_| {
         if let Some(ui) = w.upgrade() {
-            ui.formats.unselect_all();
+            ui.show_preview.set_sensitive(false);
             let c = ui.content.borrow().clone();
             ui.set_content(c);
         }
@@ -501,6 +520,7 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
     let w = weak.clone();
     formats.connect_row_activated(move |_, row| {
         if let Some(ui) = w.upgrade() {
+            ui.show_preview.set_sensitive(true);
             ui.show_raw(row.widget_name().to_string());
         }
     });

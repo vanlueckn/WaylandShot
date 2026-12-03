@@ -602,11 +602,11 @@ fn draw_magnifier(
 
 fn key_legend(mode: Mode) -> &'static str {
     match mode {
-        Mode::Region => "Drag to select  ·  Click a window  ·  Esc cancel",
-        Mode::RegionLight => "Drag to select  ·  Esc cancel",
-        Mode::Window => "Click a window  ·  Esc cancel",
-        Mode::Monitor => "Click a monitor  ·  Esc cancel",
-        Mode::ColorPick => "Click to pick the color  ·  Esc cancel",
+        Mode::Region => "Drag to select  ·  Click a window  ·  Esc: cancel",
+        Mode::RegionLight => "Drag to select  ·  Esc: cancel",
+        Mode::Window => "Click a window  ·  Esc: cancel",
+        Mode::Monitor => "Click a monitor  ·  Esc: cancel",
+        Mode::ColorPick => "Click to pick the color  ·  Esc: cancel",
     }
 }
 

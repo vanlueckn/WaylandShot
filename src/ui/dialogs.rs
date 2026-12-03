@@ -23,11 +23,12 @@ fn picture_for(img: &RgbaImage, max: i32) -> gtk::Picture {
 
 /// ShareX "Quick task menu": choose what to do with the capture.
 pub async fn quick_task_menu(app: &App) -> Option<AfterCaptureTasks> {
-    let (win, view, _) = tool_window(&app.gtk, "What to do with the capture?", 360, 420);
+    let (win, view, _) = tool_window(&app.gtk, "What to do with the capture?", 360, 580);
     let (tx, rx) = async_channel::bounded::<Option<AfterCaptureTasks>>(1);
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
+    list.set_valign(gtk::Align::Start);
     let presets: Vec<(&str, &str, Vec<&str>)> = vec![
         ("Save", "document-save-symbolic", vec!["save_image_to_file"]),
         (
@@ -477,12 +478,14 @@ pub async fn text_input(
 
 /// ShareX "Drag and drop upload" window.
 pub fn drop_window(app: &App, settings: TaskSettings) {
-    let (win, view, _) = tool_window(&app.gtk, "Drop files to upload", 300, 260);
+    let (win, view, _) = tool_window(&app.gtk, "Drop files to upload", 340, 320);
     let status = adw::StatusPage::builder()
         .icon_name("folder-download-symbolic")
-        .title("Drop here")
+        .title("Drop Here")
         .description("Files, images, text or URLs")
         .build();
+    // The full-size status page does not fit a window this small.
+    status.add_css_class("compact");
     view.set_content(Some(&status));
     let target = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
     target.set_types(&[
@@ -540,6 +543,8 @@ pub fn scrolling_controls(app: &App, auto: bool) -> (Rc<Cell<bool>>, gtk::Window
         .decorated(false)
         .build();
     if gtk4_layer_shell::is_supported() {
+        // Transparent window; the rounded bar inside carries the background.
+        win.add_css_class("ws-floating-toolbar");
         win.init_layer_shell();
         win.set_layer(Layer::Overlay);
         win.set_namespace(Some("waylandshot-scrolling"));
@@ -550,11 +555,9 @@ pub fn scrolling_controls(app: &App, auto: bool) -> (Rc<Cell<bool>>, gtk::Window
         win.set_title(Some("WaylandShot scrolling capture"));
         win.set_resizable(false);
     }
-    let bx = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    bx.set_margin_start(10);
-    bx.set_margin_end(10);
-    bx.set_margin_top(6);
-    bx.set_margin_bottom(6);
+    let bx = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    bx.add_css_class("osd");
+    bx.add_css_class("ws-floating-bar");
     bx.append(&gtk::Label::new(Some(if auto {
         "Scrolling capture…"
     } else {

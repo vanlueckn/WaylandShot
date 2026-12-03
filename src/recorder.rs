@@ -499,6 +499,8 @@ fn toolbar_window(app: &adw::Application, rect: Rect) -> (gtk::Window, gtk::Labe
         .decorated(false)
         .build();
     if gtk4_layer_shell::is_supported() {
+        // Transparent window; the rounded bar inside carries the background.
+        win.add_css_class("ws-floating-toolbar");
         win.init_layer_shell();
         win.set_layer(Layer::Overlay);
         win.set_namespace(Some("waylandshot-recording-toolbar"));
@@ -509,34 +511,39 @@ fn toolbar_window(app: &adw::Application, rect: Rect) -> (gtk::Window, gtk::Labe
         if let Some(m) = gdk_monitor_for(rect) {
             win.set_monitor(Some(&m));
         }
+        // Keep a gap to the screen edges (a full-screen region would otherwise put the bar
+        // flush into the corner).
+        const EDGE: i32 = 12;
+        const BAR_H: i32 = 48;
         let local_y = rect.y - mon.y;
-        let y = if local_y > 48 {
-            local_y - 44
+        let y = if local_y > BAR_H + EDGE {
+            local_y - BAR_H - 4
         } else {
-            (local_y + rect.h + 6).min(mon.h - 44).max(0)
+            local_y + rect.h + 6
         };
-        win.set_margin(Edge::Top, y);
-        win.set_margin(Edge::Left, (rect.x - mon.x).max(0));
+        win.set_margin(Edge::Top, y.min(mon.h - BAR_H - EDGE).max(EDGE));
+        win.set_margin(Edge::Left, (rect.x - mon.x).max(EDGE));
     } else {
         // No layer-shell (GNOME): a small regular window; the compositor places it.
         win.set_title(Some("WaylandShot recording"));
         win.set_resizable(false);
     }
 
-    let bx = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    bx.set_margin_start(8);
-    bx.set_margin_end(8);
-    bx.set_margin_top(4);
-    bx.set_margin_bottom(4);
-    let dot = gtk::Label::new(Some("●"));
+    let bx = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    bx.add_css_class("osd");
+    bx.add_css_class("ws-floating-bar");
+    let dot = gtk::Image::from_icon_name("media-record-symbolic");
     dot.add_css_class("error");
+    dot.set_tooltip_text(Some("Recording"));
     let time = gtk::Label::new(Some("00:00"));
-    time.add_css_class("monospace");
+    time.add_css_class("numeric");
     let stop = gtk::Button::with_label("Stop");
     stop.add_css_class("suggested-action");
+    stop.set_tooltip_text(Some("Stop and save the recording"));
     stop.connect_clicked(|_| crate::app::app().stop_recording(false));
     let abort = gtk::Button::with_label("Abort");
     abort.add_css_class("destructive-action");
+    abort.set_tooltip_text(Some("Stop and delete the recording"));
     abort.connect_clicked(|_| crate::app::app().stop_recording(true));
     bx.append(&dot);
     bx.append(&time);
