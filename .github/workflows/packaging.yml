@@ -1,0 +1,96 @@
+name: Packaging
+
+# Builds the RPM (Fedora and openSUSE) and the Nix package from the checkout. Runs on pull
+# requests that touch the packaging or the dependencies.
+on:
+  pull_request:
+    paths:
+      - packaging/rpm/**
+      - packaging/nix/**
+      - flake.nix
+      - flake.lock
+      - data/**
+      - Cargo.lock
+      - .cargo/**
+      - .github/workflows/packaging.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packaging-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rpm:
+    name: RPM (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Fedora
+            image: registry.fedoraproject.org/fedora:latest
+            install: dnf install -y
+            install_local: dnf install -y
+          - name: openSUSE Tumbleweed
+            image: registry.opensuse.org/opensuse/tumbleweed:latest
+            install: zypper --non-interactive install --no-recommends
+            install_local: zypper --non-interactive install --no-recommends --allow-unsigned-rpm
+    container: ${{ matrix.image }}
+    steps:
+      - name: Install rpm-build and git
+        run: ${{ matrix.install }} rpm-build git tar xz gzip
+
+      # The repository uses SHA-256 object names; actions/checkout only creates SHA-1 repos.
+      - name: Checkout
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      # Version constraints are dropped here; rpmbuild checks them against the spec.
+      - name: Install build dependencies
+        run: |
+          rpmspec -q --buildrequires packaging/rpm/waylandshot.spec | sed 's/ .*//' \
+            | xargs ${{ matrix.install }}
+
+      - name: Prepare sources
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          packaging/rpm/set-version.sh "$version"
+          mkdir -p ~/rpmbuild/SOURCES
+          git archive --prefix="WaylandShot-$version/" HEAD | gzip > ~/rpmbuild/SOURCES/waylandshot-$version.tar.gz
+          cd ~/rpmbuild/SOURCES && "$GITHUB_WORKSPACE/packaging/rpm/vendor.sh" "$version"
+
+      # openSUSE's default top directory is /usr/src/packages.
+      - name: Build
+        run: rpmbuild -ba --define "_topdir $HOME/rpmbuild" packaging/rpm/waylandshot.spec
+
+      - name: Install and run
+        run: |
+          ${{ matrix.install_local }} ~/rpmbuild/RPMS/*/waylandshot-*.rpm
+          waylandshot --version
+
+  nix:
+    name: Nix
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - uses: cachix/install-nix-action@v31
+
+      # Nix's git fetcher does not read SHA-256 repositories, so the flake is built as a path.
+      - name: Build
+        run: nix build -L "path:$PWD#waylandshot"
+
+      - name: Run
+        run: ./result/bin/waylandshot --version

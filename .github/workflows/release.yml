@@ -3,10 +3,11 @@ name: Release
 # On every push to main, release-plz either opens/updates the release PR (version bump and
 # CHANGELOG from Conventional Commits) or, when that PR was just merged, releases:
 #   1. tag vX.Y.Z, draft GitHub release with the changelog, crates.io publish
-#   2. attach the x86_64 binary tarball and the Flatpak bundle to the draft
+#   2. attach the x86_64 binary tarball, the vendored crates and the Flatpak bundle to the draft
 #   3. publish the release (immutable releases accept no assets after this point)
 #   4. push the AUR packages `waylandshot` and `waylandshot-bin`
 #   5. open a pull request against the Flathub repository
+#   6. build the RPM on Fedora COPR and on the openSUSE Build Service
 # Omarchy picks up new GitHub releases by itself (packaging/omarchy/README.md).
 #
 # Secrets (each step is skipped when its secret is missing):
@@ -15,6 +16,11 @@ name: Release
 #   CARGO_REGISTRY_TOKEN  crates.io API token with publish-update scope
 #   AUR_SSH_PRIVATE_KEY   SSH key registered with the AUR account that maintains the packages
 #   FLATHUB_TOKEN         PAT with write access to github.com/flathub/io.github.vanlueckn.WaylandShot
+#   COPR_CONFIG           contents of ~/.config/copr from https://copr.fedorainfracloud.org/api/
+#                         (the token expires after 180 days)
+#   OBS_USERNAME, OBS_PASSWORD  account on build.opensuse.org
+# Variables (optional): COPR_PROJECT (default: waylandshot), OBS_PROJECT (default: home:OBS_USERNAME)
+# Nixpkgs updates itself through its update bot (packaging/nix/README.md).
 on:
   push:
     branches: [main]
@@ -158,6 +164,30 @@ jobs:
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
             waylandshot-x86_64-linux.tar.gz waylandshot-x86_64-linux.tar.gz.sha256
 
+  vendor:
+    name: Vendored crates
+    needs: release-plz
+    if: needs.release-plz.outputs.tag != ''
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.release-plz.outputs.tag }}
+      VERSION: ${{ needs.release-plz.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
+          git checkout -q "$TAG"
+
+      # Used by the RPM builds (COPR, OBS), which have no network access.
+      - name: Vendor and upload
+        run: |
+          packaging/rpm/vendor.sh "$VERSION"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            "waylandshot-$VERSION-vendor.tar.xz"
+
   flatpak:
     name: Flatpak
     needs: release-plz
@@ -183,7 +213,7 @@ jobs:
 
   publish:
     name: Publish GitHub release
-    needs: [release-plz, binary, flatpak-upload]
+    needs: [release-plz, binary, vendor, flatpak-upload]
     runs-on: ubuntu-latest
     env:
       TAG: ${{ needs.release-plz.outputs.tag }}
@@ -292,3 +322,98 @@ jobs:
       - name: Skipped
         if: env.FLATHUB_TOKEN == ''
         run: echo "::notice::FLATHUB_TOKEN is not set; no Flathub pull request was opened"
+
+  copr:
+    name: Fedora COPR
+    needs: [release-plz, publish]
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:latest
+    env:
+      TAG: ${{ needs.release-plz.outputs.tag }}
+      VERSION: ${{ needs.release-plz.outputs.version }}
+      COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+      COPR_PROJECT: ${{ vars.COPR_PROJECT || 'waylandshot' }}
+    steps:
+      - name: Install tools
+        if: env.COPR_CONFIG != ''
+        run: dnf install -y copr-cli rpm-build rpmdevtools git
+
+      - name: Checkout
+        if: env.COPR_CONFIG != ''
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
+          git checkout -q "$TAG"
+
+      - name: Build the source RPM and submit it
+        if: env.COPR_CONFIG != ''
+        run: |
+          mkdir -p ~/.config
+          printf '%s\n' "$COPR_CONFIG" > ~/.config/copr
+          packaging/rpm/set-version.sh "$VERSION"
+          spectool -g -C . packaging/rpm/waylandshot.spec
+          rpmbuild -bs --define "_sourcedir $PWD" --define "_srcrpmdir $PWD" \
+            packaging/rpm/waylandshot.spec
+          copr-cli build --nowait "$COPR_PROJECT" waylandshot-*.src.rpm
+
+      - name: Skipped
+        if: env.COPR_CONFIG == ''
+        run: echo "::notice::COPR_CONFIG is not set; no COPR build was started"
+
+  obs:
+    name: openSUSE Build Service
+    needs: [release-plz, publish]
+    runs-on: ubuntu-latest
+    container: registry.opensuse.org/opensuse/tumbleweed:latest
+    env:
+      TAG: ${{ needs.release-plz.outputs.tag }}
+      VERSION: ${{ needs.release-plz.outputs.version }}
+      OBS_USERNAME: ${{ secrets.OBS_USERNAME }}
+      OBS_PASSWORD: ${{ secrets.OBS_PASSWORD }}
+      OBS_PROJECT: ${{ vars.OBS_PROJECT }}
+    steps:
+      - name: Install tools
+        if: env.OBS_USERNAME != ''
+        run: zypper --non-interactive install --no-recommends osc git curl
+
+      - name: Checkout
+        if: env.OBS_USERNAME != ''
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
+          git checkout -q "$TAG"
+
+      # Commits the spec and both source tarballs; OBS then rebuilds every enabled repository.
+      - name: Commit the new version
+        if: env.OBS_USERNAME != ''
+        run: |
+          project="${OBS_PROJECT:-home:$OBS_USERNAME}"
+          mkdir -p ~/.config/osc
+          cat > ~/.config/osc/oscrc <<EOF
+          [general]
+          apiurl = https://api.opensuse.org
+          [https://api.opensuse.org]
+          user = $OBS_USERNAME
+          pass = $OBS_PASSWORD
+          credentials_mgr_class = osc.credentials.PlaintextConfigFileCredentialsManager
+          EOF
+          chmod 600 ~/.config/osc/oscrc
+          packaging/rpm/set-version.sh "$VERSION"
+          osc checkout -o obs "$project" waylandshot
+          rm -f obs/*.tar.gz obs/*.tar.xz
+          cp packaging/rpm/waylandshot.spec packaging/rpm/_constraints obs/
+          base="https://github.com/$GITHUB_REPOSITORY"
+          curl -fsSL -o "obs/waylandshot-$VERSION.tar.gz" "$base/archive/refs/tags/$TAG.tar.gz"
+          curl -fsSL -o "obs/waylandshot-$VERSION-vendor.tar.xz" \
+            "$base/releases/download/$TAG/waylandshot-$VERSION-vendor.tar.xz"
+          cd obs
+          osc addremove
+          osc commit -m "Update to $VERSION"
+
+      - name: Skipped
+        if: env.OBS_USERNAME == ''
+        run: echo "::notice::OBS_USERNAME is not set; the openSUSE Build Service package was not updated"
