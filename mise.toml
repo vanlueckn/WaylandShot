@@ -1,0 +1,23 @@
+# Build tooling. `mise install` provides mbx (Mister Boxington), which caches and
+# shares compiled work across every checkout; plain `cargo` runs through it.
+[tools]
+mr-boxington = "latest"
+
+[wrappers]
+cargo = { command = "mbx", env = { MBX_CARGO_SHIM_MODE = "1" } }
+
+[tasks.build]
+run = "cargo build"
+
+[tasks.test]
+run = "cargo nextest run"
+
+[tasks.lint]
+run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings"]
+
+[tasks.release]
+run = "cargo build --profile dist"
+
+[tasks.install]
+depends = ["release"]
+run = "./install.sh"

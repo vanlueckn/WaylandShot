@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # mbx (Mister Boxington) caches every compiled unit here; the directory is persisted
+  # with actions/cache so unchanged crates are never rebuilt across runs.
+  MBX_CACHE_DIR: /mbx-cache
+  # Optional shared remote cache (set repository secrets to enable).
+  MBX_REMOTE_URL: ${{ secrets.MBX_REMOTE_URL }}
+  MBX_REMOTE_TOKEN: ${{ secrets.MBX_REMOTE_TOKEN }}
+
+jobs:
+  check:
+    name: Lint & test
+    runs-on: ubuntu-latest
+    # GTK 4.14+, libadwaita 1.6+ and gtk4-layer-shell are current on Arch; Ubuntu LTS lags.
+    container: archlinux:base-devel
+    steps:
+      - name: Cache pacman packages
+        uses: actions/cache@v6
+        with:
+          path: /var/cache/pacman/pkg
+          key: pacman-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.run_id }}
+          restore-keys: pacman-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
+
+      - name: Install system dependencies (Rust, mold, clang, nextest, GTK)
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git curl rust clang mold cargo-nextest \
+            gtk4 libadwaita gtk4-layer-shell dbus libssh2 openssl pkgconf ffmpeg
+
+      # The repository uses SHA-256 object names; actions/checkout only creates SHA-1 repos.
+      - name: Checkout
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: Install mbx via mise
+        uses: jdx/mise-action@v5
+        with:
+          install_args: mr-boxington
+          cache: true
+
+      - name: Configure mbx
+        run: |
+          mbx --version
+          if [ -n "$MBX_REMOTE_URL" ]; then
+            mbx settings set remote.url "$MBX_REMOTE_URL"
+            [ -n "$MBX_REMOTE_TOKEN" ] && mbx settings set remote.token "$MBX_REMOTE_TOKEN"
+          fi
+          mbx doctor || true
+
+      - name: Restore mbx cache
+        uses: actions/cache@v6
+        with:
+          path: /mbx-cache
+          key: mbx-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            mbx-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
+            mbx-${{ runner.os }}-
+
+      - name: Format
+        run: mbx fmt --all --check
+
+      - name: Clippy
+        run: mbx clippy --all-targets --locked -- -D warnings
+
+      - name: Tests (nextest)
+        run: mbx nextest run --profile ci --locked
+
+      - name: Test report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+
+      - name: Trim mbx cache
+        if: always()
+        run: mbx gc || true
+
+  release:
+    name: Release build
+    needs: check
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Cache pacman packages
+        uses: actions/cache@v6
+        with:
+          path: /var/cache/pacman/pkg
+          key: pacman-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.run_id }}
+          restore-keys: pacman-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
+
+      - name: Install system dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git curl rust clang mold \
+            gtk4 libadwaita gtk4-layer-shell dbus libssh2 openssl pkgconf
+
+      # The repository uses SHA-256 object names; actions/checkout only creates SHA-1 repos.
+      - name: Checkout
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: mr-boxington
+          cache: true
+
+      - name: Restore mbx cache
+        uses: actions/cache@v6
+        with:
+          path: /mbx-cache
+          key: mbx-dist-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            mbx-dist-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
+            mbx-dist-${{ runner.os }}-
+
+      - name: Build (dist profile)
+        run: mbx build --profile dist --locked
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/dist/waylandshot dist/
+          cp -r README.md LICENSE install.sh data dist/
+          tar -C dist -czf waylandshot-x86_64-linux.tar.gz .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: waylandshot-x86_64-linux
+          path: waylandshot-x86_64-linux.tar.gz
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: waylandshot-x86_64-linux.tar.gz
