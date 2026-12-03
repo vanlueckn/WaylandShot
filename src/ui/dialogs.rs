@@ -442,15 +442,21 @@ pub async fn open_folder_dialog(_app: &App, title: &str) -> Option<PathBuf> {
 /// Ask for text (single line or multi-line).
 /// Ask for a text (`multiline`) or a single line. `action` labels the confirm button and
 /// `field` names the single-line field. Returns `None` when the window is closed.
+/// `subtitle` names where the text goes (empty for none). In the multi-line variant `field` is
+/// the placeholder shown while the text is empty.
 pub async fn text_input(
     app: &App,
     title: &str,
+    subtitle: &str,
     action: &str,
     field: &str,
     initial: &str,
     multiline: bool,
 ) -> Option<String> {
     let (win, view, header) = tool_window(&app.gtk, title, 520, if multiline { 420 } else { 120 });
+    if !subtitle.is_empty() {
+        header.set_title_widget(Some(&adw::WindowTitle::new(title, subtitle)));
+    }
     let (tx, rx) = async_channel::bounded::<Option<String>>(1);
     let ok = gtk::Button::with_label(action);
     ok.add_css_class("suggested-action");
@@ -467,17 +473,35 @@ pub async fn text_input(
             .right_margin(12)
             .build();
         tv.buffer().set_text(initial);
+        // GtkTextView has no placeholder of its own.
+        let placeholder = gtk::Label::builder()
+            .label(field)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .margin_start(12)
+            .margin_top(12)
+            .can_target(false)
+            .visible(initial.is_empty())
+            .build();
+        placeholder.add_css_class("dim-label");
         let okc = ok.downgrade();
+        let ph = placeholder.downgrade();
         tv.buffer().connect_changed(move |b| {
+            let has = b.char_count() > 0;
             if let Some(ok) = okc.upgrade() {
-                ok.set_sensitive(b.char_count() > 0);
+                ok.set_sensitive(has);
+            }
+            if let Some(ph) = ph.upgrade() {
+                ph.set_visible(!has);
             }
         });
         let sc = gtk::ScrolledWindow::builder()
             .child(&tv)
             .vexpand(true)
             .build();
-        view.set_content(Some(&sc));
+        let overlay = gtk::Overlay::builder().child(&sc).build();
+        overlay.add_overlay(&placeholder);
+        view.set_content(Some(&overlay));
         tv.grab_focus();
         Rc::new(move || {
             let b = tv.buffer();

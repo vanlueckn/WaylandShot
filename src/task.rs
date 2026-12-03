@@ -665,6 +665,12 @@ fn destination(settings: &TaskSettings, category: Category) -> (String, Category
     }
 }
 
+/// Display name of the host that `settings` upload `category` to, e.g. "Catbox".
+pub fn host_label(settings: &TaskSettings, category: Category) -> String {
+    let (dest, _) = destination(settings, category);
+    host_name(&dest, &app().config.borrow().uploaders)
+}
+
 fn host_name(id: &str, cfg: &UploadersConfig) -> String {
     upload::resolve(id, cfg)
         .map(|r| r.service().name().to_string())

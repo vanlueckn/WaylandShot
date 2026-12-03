@@ -473,10 +473,15 @@ pub fn open_hash_checker(app: &adw::Application, file: Option<PathBuf>) {
         .hexpand(true)
         .valign(gtk::Align::Center)
         .build();
+    header.pack_end(&compute);
     let run = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    run.append(&compute);
     run.append(&cancel_btn);
     run.append(&progress);
+    // Only takes up space while a hash is running.
+    progress
+        .bind_property("visible", &run, "visible")
+        .sync_create()
+        .build();
 
     let result = hash_entry();
     let result2 = hash_entry();

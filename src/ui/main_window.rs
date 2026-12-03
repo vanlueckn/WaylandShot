@@ -226,6 +226,67 @@ fn destinations_menu(p: &gtk::Popover) -> gtk::Widget {
     b.upcast()
 }
 
+fn section_heading(text: &str) -> gtk::Label {
+    let l = gtk::Label::builder().label(text).xalign(0.0).build();
+    l.add_css_class("heading");
+    l.add_css_class("dim-label");
+    l.add_css_class("sidebar-heading");
+    l
+}
+
+/// Primary menu: settings, history and about live here, the sidebar keeps the actions.
+fn primary_menu(win: &adw::ApplicationWindow) -> gtk::MenuButton {
+    let entries: [(&str, fn()); 8] = [
+        ("preferences", || {
+            crate::ui::settings::open_app_settings(&app())
+        }),
+        ("task-settings", || {
+            crate::ui::settings::open_task_settings(&app(), None)
+        }),
+        ("hotkeys", || crate::ui::hotkeys::open(&app())),
+        ("destinations", || crate::ui::destinations::open(&app())),
+        ("history", || crate::ui::history::open(&app(), false)),
+        ("image-history", || crate::ui::history::open(&app(), true)),
+        ("screenshots-folder", || {
+            app().run_job(Job::OpenScreenshotsFolder, vec![])
+        }),
+        ("about", || about(&app())),
+    ];
+    for (name, f) in entries {
+        let action = gtk::gio::SimpleAction::new(name, None);
+        action.connect_activate(move |_, _| f());
+        win.add_action(&action);
+    }
+    if let Some(gtk_app) = win.application() {
+        gtk_app.set_accels_for_action("win.preferences", &["<Control>comma"]);
+        gtk_app.set_accels_for_action("win.history", &["<Control>h"]);
+    }
+    let menu = gtk::gio::Menu::new();
+    let settings = gtk::gio::Menu::new();
+    settings.append(Some("_Preferences"), Some("win.preferences"));
+    settings.append(Some("_Task Settings"), Some("win.task-settings"));
+    settings.append(Some("_Hotkeys"), Some("win.hotkeys"));
+    settings.append(Some("_Destinations"), Some("win.destinations"));
+    menu.append_section(None, &settings);
+    let open = gtk::gio::Menu::new();
+    open.append(Some("_History"), Some("win.history"));
+    open.append(Some("_Image History"), Some("win.image-history"));
+    open.append(Some("_Screenshots Folder"), Some("win.screenshots-folder"));
+    menu.append_section(None, &open);
+    let about = gtk::gio::Menu::new();
+    about.append(
+        Some(&format!("_About {}", crate::config::APP_NAME)),
+        Some("win.about"),
+    );
+    menu.append_section(None, &about);
+    gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .menu_model(&menu)
+        .primary(true)
+        .tooltip_text("Main Menu")
+        .build()
+}
+
 fn sidebar(a: &App) -> gtk::Widget {
     let b = gtk::Box::new(gtk::Orientation::Vertical, 2);
     b.add_css_class("sidebar-menu");
@@ -233,6 +294,7 @@ fn sidebar(a: &App) -> gtk::Widget {
     b.set_margin_bottom(6);
     b.set_margin_start(6);
     b.set_margin_end(6);
+    b.append(&section_heading("Actions"));
     b.append(&menu_button(
         "Capture",
         "camera-photo-symbolic",
@@ -277,7 +339,7 @@ fn sidebar(a: &App) -> gtk::Widget {
         "applications-utilities-symbolic",
         jobs_menu(&["Tools"]),
     ));
-    b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    b.append(&section_heading("Defaults"));
     b.append(&menu_button(
         "After capture tasks",
         "checkbox-checked-symbolic",
@@ -327,46 +389,6 @@ fn sidebar(a: &App) -> gtk::Widget {
         "network-server-symbolic",
         destinations_menu,
     ));
-    let simple = |label: &str, icon: &str, f: fn()| {
-        let content = sidebar_entry(label, icon, false);
-        let btn = gtk::Button::builder().child(&content).build();
-        btn.add_css_class("flat");
-        btn.connect_clicked(move |_| f());
-        btn
-    };
-    b.append(&simple(
-        "Task settings…",
-        "preferences-system-symbolic",
-        || crate::ui::settings::open_task_settings(&app(), None),
-    ));
-    b.append(&simple(
-        "Application settings…",
-        "applications-system-symbolic",
-        || crate::ui::settings::open_app_settings(&app()),
-    ));
-    b.append(&simple(
-        "Hotkey settings…",
-        "preferences-desktop-keyboard-shortcuts-symbolic",
-        || crate::ui::hotkeys::open(&app()),
-    ));
-    b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    b.append(&simple(
-        "Screenshots folder…",
-        "folder-pictures-symbolic",
-        || app().run_job(Job::OpenScreenshotsFolder, vec![]),
-    ));
-    b.append(&simple(
-        "History…",
-        "document-open-recent-symbolic",
-        || crate::ui::history::open(&app(), false),
-    ));
-    b.append(&simple(
-        "Image history…",
-        "image-x-generic-symbolic",
-        || crate::ui::history::open(&app(), true),
-    ));
-    b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    b.append(&simple("About…", "help-about-symbolic", || about(&app())));
     let _ = a;
     gtk::ScrolledWindow::builder()
         .child(&b)
@@ -965,7 +987,7 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
     let toggle = gtk::ToggleButton::builder()
         .icon_name("sidebar-show-symbolic")
         .active(true)
-        .tooltip_text("Toggle menu")
+        .tooltip_text("Show actions")
         .build();
     toggle
         .bind_property("active", &split, "show-sidebar")
@@ -986,6 +1008,7 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
         });
         a.history_changed();
     });
+    header.pack_end(&primary_menu(&win));
     header.pack_end(&clear);
 
     let view = adw::ToolbarView::new();

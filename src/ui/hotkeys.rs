@@ -426,7 +426,7 @@ pub fn open(_a: &App) {
         return;
     }
     let win = adw::PreferencesDialog::builder()
-        .title("Hotkey settings")
+        .title("Hotkeys")
         .content_width(720)
         .content_height(680)
         .build();

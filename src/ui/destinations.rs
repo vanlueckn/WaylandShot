@@ -1061,6 +1061,7 @@ pub fn open_custom(a: &App) {
                 let Some(url) = crate::ui::dialogs::text_input(
                     &app(),
                     "Import .sxcu from URL",
+                    "",
                     "Import",
                     "URL",
                     "",

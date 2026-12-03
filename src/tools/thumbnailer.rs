@@ -221,13 +221,17 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
     };
     refresh();
 
-    let width = adw::SpinRow::with_range(0.0, 10000.0, 1.0);
-    width.set_title("Width");
-    width.set_subtitle("0 = automatic");
+    let width = adw::SpinRow::builder()
+        .title("Width")
+        .adjustment(&gtk::Adjustment::new(0.0, 0.0, 10000.0, 1.0, 10.0, 0.0))
+        .build();
     width.set_value(200.0);
-    let height = adw::SpinRow::with_range(0.0, 10000.0, 1.0);
-    height.set_title("Height");
-    height.set_subtitle("0 = automatic");
+    super::zero_means(&width, "Automatic");
+    let height = adw::SpinRow::builder()
+        .title("Height")
+        .adjustment(&gtk::Adjustment::new(0.0, 0.0, 10000.0, 1.0, 10.0, 0.0))
+        .build();
+    super::zero_means(&height, "Automatic");
     let format = adw::ComboRow::builder()
         .title("Format")
         .model(&gtk::StringList::new(&[

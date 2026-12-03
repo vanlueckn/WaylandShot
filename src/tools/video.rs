@@ -882,8 +882,10 @@ fn which(bin: &str) -> Option<PathBuf> {
 }
 
 fn spin_row(title: &str, subtitle: &str, min: f64, max: f64, v: f64) -> adw::SpinRow {
-    let r = adw::SpinRow::with_range(min, max, 1.0);
-    r.set_title(title);
+    let r = adw::SpinRow::builder()
+        .title(title)
+        .adjustment(&gtk::Adjustment::new(v, min, max, 1.0, 10.0, 0.0))
+        .build();
     if !subtitle.is_empty() {
         r.set_subtitle(subtitle);
     }
@@ -1002,21 +1004,12 @@ pub fn open_video_converter(app: &impl IsA<gtk::Application>, file: Option<PathB
         .title("Output format")
         .model(&gtk::StringList::new(&labels))
         .build();
-    let crf = spin_row(
-        "Quality (CRF)",
-        "Lower = better quality, 0 = codec default",
-        0.0,
-        63.0,
-        0.0,
-    );
-    let fps = spin_row("Frame rate", "0 = keep", 0.0, 240.0, 0.0);
-    let width = spin_row(
-        "Width",
-        "0 = keep, height follows aspect ratio",
-        0.0,
-        7680.0,
-        0.0,
-    );
+    let crf = spin_row("Quality (CRF)", "Lower is better quality", 0.0, 63.0, 0.0);
+    super::zero_means(&crf, "Codec default");
+    let fps = spin_row("Frame rate", "", 0.0, 240.0, 0.0);
+    super::zero_means(&fps, "Keep");
+    let width = spin_row("Width", "Height follows the aspect ratio", 0.0, 7680.0, 0.0);
+    super::zero_means(&width, "Keep");
     let audio = adw::SwitchRow::builder()
         .title("Keep audio")
         .active(true)
@@ -1155,7 +1148,8 @@ pub fn open_video_converter(app: &impl IsA<gtk::Application>, file: Option<PathB
 pub fn open_video_thumbnailer(app: &impl IsA<gtk::Application>, file: Option<PathBuf>) {
     let (sh, win) = shell(app, "Video thumbnailer", "Create");
     let count = spin_row("Screenshots", "Taken at even intervals", 1.0, 200.0, 9.0);
-    let width = spin_row("Frame width", "0 = original size", 0.0, 7680.0, 480.0);
+    let width = spin_row("Frame width", "", 0.0, 7680.0, 480.0);
+    super::zero_means(&width, "Original");
     let combine = adw::SwitchRow::builder()
         .title("Combine into contact sheet")
         .subtitle("With timestamps")
