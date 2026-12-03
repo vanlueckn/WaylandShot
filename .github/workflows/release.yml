@@ -136,7 +136,17 @@ jobs:
             mbx-dist-${{ runner.os }}-
 
       - name: Build (dist profile)
-        run: mbx build --profile dist --locked
+        run: mbx build --profile dist --locked --features vendored-openssl
+
+      # The tarball must run on distributions that lag behind the build container, so it may
+      # only link libraries with a stable soname (GTK stack, glibc), never OpenSSL.
+      - name: Check the binary's dynamic dependencies
+        run: |
+          ldd target/dist/waylandshot
+          if ldd target/dist/waylandshot | grep -E '(^|[[:space:]])lib(ssl|crypto)\.so'; then
+            echo "::error::the release binary links OpenSSL dynamically"
+            exit 1
+          fi
 
       - name: Package and upload
         run: |

@@ -9,7 +9,7 @@ arch=('x86_64')
 url='https://github.com/vanlueckn/WaylandShot'
 license=('MIT')
 depends=('cairo' 'glib2' 'glibc' 'graphene' 'gtk4' 'gtk4-layer-shell' 'hicolor-icon-theme'
-         'libadwaita' 'libgcc' 'openssl' 'pango' 'wayland' 'zlib')
+         'libadwaita' 'libgcc' 'pango' 'wayland' 'zlib')
 optdepends=('grim: capture on wlroots compositors (Hyprland, Sway, niri)'
             'xdg-desktop-portal: capture on KDE/GNOME and global shortcuts'
             'wf-recorder: screen recording'

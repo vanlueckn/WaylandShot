@@ -60,6 +60,12 @@ url = "2.5.9"
 urlencoding = "2.1.3"
 uuid = { version = "1.29.3", features = ["v4"] }
 
+[features]
+# Link OpenSSL (used only by ssh2 for SFTP) statically. The prebuilt release binary uses it, so
+# it runs regardless of the system's OpenSSL version (e.g. Omarchy's pinned Arch snapshot
+# with OpenSSL 3 vs. the build container's OpenSSL 4). Source builds link the system library.
+vendored-openssl = ["ssh2/vendored-openssl"]
+
 [profile.dev]
 # Smaller debug info = faster builds and links; full backtraces still work.
 debug = "line-tables-only"
