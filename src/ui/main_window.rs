@@ -236,7 +236,7 @@ fn section_heading(text: &str) -> gtk::Label {
 
 /// Primary menu: settings, history and about live here, the sidebar keeps the actions.
 fn primary_menu(win: &adw::ApplicationWindow) -> gtk::MenuButton {
-    let entries: [(&str, fn()); 7] = [
+    let entries: [(&str, fn()); 8] = [
         ("preferences", || {
             crate::ui::settings::open_app_settings(&app())
         }),
@@ -248,6 +248,9 @@ fn primary_menu(win: &adw::ApplicationWindow) -> gtk::MenuButton {
         ("image-history", || crate::ui::history::open(&app(), true)),
         ("screenshots-folder", || {
             app().run_job(Job::OpenScreenshotsFolder, vec![])
+        }),
+        ("donate", || {
+            crate::notify::open_url(crate::config::DONATE_URL)
         }),
         ("about", || about(&app())),
     ];
@@ -272,6 +275,7 @@ fn primary_menu(win: &adw::ApplicationWindow) -> gtk::MenuButton {
     open.append(Some("_Screenshots Folder"), Some("win.screenshots-folder"));
     menu.append_section(None, &open);
     let about = gtk::gio::Menu::new();
+    about.append(Some("_Support on Ko-fi"), Some("win.donate"));
     about.append(
         Some(&format!("_About {}", crate::config::APP_NAME)),
         Some("win.about"),
@@ -404,7 +408,10 @@ fn about(_a: &App) {
             "Screen capture, file sharing and productivity tool for Wayland, inspired by ShareX.",
         )
         .license_type(gtk::License::MitX11)
+        .website(crate::config::WEBSITE_URL)
+        .issue_url(crate::config::ISSUES_URL)
         .build();
+    about.add_link("Support on Ko-fi", crate::config::DONATE_URL);
     about.present(crate::ui::parent_window().as_ref());
 }
 
