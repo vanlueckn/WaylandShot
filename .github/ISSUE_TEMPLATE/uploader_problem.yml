@@ -1,0 +1,105 @@
+name: Upload destination problem
+description: Uploads to a specific service or custom uploader fail or behave wrongly
+title: "Upload: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template when uploading to **one specific destination** fails (an image, text or file host, storage, cloud drive, URL shortener, or a ShareX `.sxcu` custom uploader). Please write in English.
+
+        If a crafted `.sxcu` file can run code, read local files or leak credentials, that is a security problem: use the [private report form](https://github.com/vanlueckn/WaylandShot/security/advisories/new) instead.
+
+  - type: input
+    id: destination
+    attributes:
+      label: Destination
+      description: Name of the service as shown in WaylandShot, or "Custom uploader" and the host it targets.
+      placeholder: "Imgur"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: WaylandShot version
+      description: "*Main menu → About*, or `waylandshot --version`"
+      placeholder: "0.1.3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation method
+      options:
+        - AUR
+        - Omarchy repository
+        - Flatpak
+        - crates.io (cargo install)
+        - GitHub release tarball
+        - Built from source
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: auth
+    attributes:
+      label: Authentication
+      options:
+        - None / anonymous
+        - OAuth login in the browser
+        - API key or token
+        - Username and password
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is uploaded?
+      multiple: true
+      options:
+        - Image
+        - Video / GIF
+        - Text
+        - Other file
+        - URL (shortener)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: The error message or notification you saw, and what you expected. Does the same upload work in ShareX or in the service's website?
+    validations:
+      required: true
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Custom uploader (`.sxcu`)
+      description: For custom uploaders only. **Replace API keys, tokens and passwords with `REDACTED`.**
+      render: json
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log output
+      description: |
+        Run `RUST_LOG=waylandshot=debug waylandshot` from a terminal (quit the running instance first) and repeat the upload.
+        **Remove tokens, passwords, cookies and private URLs before posting.**
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I checked that the problem still occurs on the latest release (or on `main`).
+          required: true
+        - label: I removed tokens, passwords and other private data from everything I posted.
+          required: true
