@@ -5,7 +5,7 @@ use adw::prelude::*;
 use anyhow::{Context, Result};
 use gtk::{gdk, gio, glib};
 use image::RgbaImage;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 /// Pixels per QR module in [`encode_png`].
@@ -115,6 +115,8 @@ struct Ui {
     status: gtk::Label,
     results: gtk::ListBox,
     current: RefCell<Option<(RgbaImage, gdk::Texture)>>,
+    /// Bumped per decode request; results of older ones are dropped.
+    generation: Cell<u64>,
 }
 
 impl Ui {
@@ -235,8 +237,40 @@ impl Ui {
     }
 
     fn decode_image(self: &Rc<Self>, img: RgbaImage) {
-        let results = decode(&img);
-        self.show_results(results);
+        self.decode_in_background(move || Ok(decode(&img)));
+    }
+
+    /// Run a (slow) decode on a worker thread and show its result unless a newer decode
+    /// was started meanwhile.
+    fn decode_in_background(
+        self: &Rc<Self>,
+        work: impl FnOnce() -> Result<Vec<String>, String> + Send + 'static,
+    ) {
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+        self.stack.set_visible_child_name("decode");
+        self.results.remove_all();
+        self.results
+            .append(&adw::ActionRow::builder().title("Decoding…").build());
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(work());
+        });
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok(res) = rx.recv().await else { return };
+            let Some(ui) = w.upgrade() else { return };
+            if ui.generation.get() != generation {
+                return;
+            }
+            match res {
+                Ok(results) => ui.show_results(results),
+                Err(e) => {
+                    ui.results.remove_all();
+                    ui.toast(&e);
+                }
+            }
+        });
     }
 
     fn decode_screen(self: &Rc<Self>) {
@@ -284,10 +318,10 @@ impl Ui {
                 let Some(path) = res.ok().and_then(|f| f.path()) else {
                     return;
                 };
-                match image::open(&path) {
-                    Ok(img) => ui.decode_image(img.to_rgba8()),
-                    Err(e) => ui.toast(&format!("Cannot open image: {e}")),
-                }
+                ui.decode_in_background(move || {
+                    let img = image::open(&path).map_err(|e| format!("Cannot open image: {e}"))?;
+                    Ok(decode(&img.to_rgba8()))
+                });
             },
         );
     }
@@ -423,6 +457,7 @@ pub fn open_qr_window(app: &adw::Application, text: Option<String>) {
         status,
         results,
         current: RefCell::new(None),
+        generation: Cell::new(0),
     });
     let weak: Weak<Ui> = Rc::downgrade(&ui);
 
