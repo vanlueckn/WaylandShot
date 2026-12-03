@@ -17,6 +17,10 @@ run = "cargo nextest run"
 [tasks.lint]
 run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings"]
 
+[tasks.hooks]
+description = "Enable the commit-msg hook that checks Conventional Commits"
+run = "git config core.hooksPath .githooks"
+
 [tasks.deny]
 run = "cargo-deny check"
 

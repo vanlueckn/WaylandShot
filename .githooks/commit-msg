@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Rejects commit messages that are not Conventional Commits.
+# Enable with `mise run hooks` (or `git config core.hooksPath .githooks`).
+exec "$(git rev-parse --show-toplevel)/scripts/check-commit-msg.sh" "$1"

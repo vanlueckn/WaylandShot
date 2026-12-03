@@ -284,7 +284,8 @@ To start the first release, or a release without a release PR, go to the Actions
 If WaylandShot saves you time, you can buy me a coffee on
 [Ko-fi](https://ko-fi.com/U7U1HZV2R). You'll also find the link in the app's main menu and in
 the About dialog. Bug reports and pull requests are welcome on
-[GitHub](https://github.com/vanlueckn/WaylandShot/issues).
+[GitHub](https://github.com/vanlueckn/WaylandShot/issues); see
+[CONTRIBUTING.md](CONTRIBUTING.md) for the development setup and the commit conventions.
 
 ## License
 
