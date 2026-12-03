@@ -204,13 +204,12 @@ impl Service for Chevereto {
         req: &FileRequest,
     ) -> Result<UploadResult> {
         let api = format!("{}/api/1/upload", cfg.str("host").trim_end_matches('/'));
-        let form = Form::new().part("source", http::file_part(req, ctx)?);
-        let text = http::send_text(
-            http::client()
-                .post(api)
-                .query(&[("key", cfg.str("api_key").as_str()), ("format", "json")])
-                .multipart(form),
-        )?;
+        // The key goes into the form body (like ShareX does), not the URL.
+        let form = Form::new()
+            .text("key", cfg.str("api_key"))
+            .text("format", "json")
+            .part("source", http::file_part(req, ctx)?);
+        let text = http::send_text(http::client().post(api).multipart(form))?;
         let v = parse_json(&text)?;
         if let Some(err) = json_str(&v, "error.message") {
             bail!("Chevereto: {err}");

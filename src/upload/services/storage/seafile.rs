@@ -44,11 +44,12 @@ impl Seafile {
         for seg in dir.split('/').filter(|s| !s.is_empty()) {
             cur = format!("{cur}/{seg}");
             let url = format!("{base}/api2/repos/{repo}/dir/");
-            let resp = client
-                .get(&url)
-                .query(&[("p", &cur)])
-                .header("Authorization", auth)
-                .send()?;
+            let resp = http::send(
+                client
+                    .get(&url)
+                    .query(&[("p", &cur)])
+                    .header("Authorization", auth),
+            )?;
             if resp.status().is_success() {
                 continue;
             }
@@ -89,26 +90,36 @@ impl Seafile {
         if days > 0 {
             body["expire_days"] = json!(days);
         }
-        let resp = client
-            .post(format!("{base}/api/v2.1/share-links/"))
-            .header("Authorization", auth)
-            .json(&body)
-            .send()
-            .context("Seafile: creating share link")?;
-        let link = if resp.status().is_success() {
-            let v: Value = serde_json::from_str(&resp.text()?)?;
-            json_str(&v, "link")
-        } else {
-            // Probably exists already: look it up.
-            let v = http::send_json(
-                client
-                    .get(format!("{base}/api/v2.1/share-links/"))
-                    .query(&[("repo_id", repo), ("path", path)])
-                    .header("Authorization", auth),
-            )?;
-            json_str(&v, "0.link")
+        let created = http::send_json(
+            client
+                .post(format!("{base}/api/v2.1/share-links/"))
+                .header("Authorization", auth)
+                .json(&body),
+        );
+        let link = match created {
+            Ok(v) => json_str(&v, "link").ok_or_else(|| {
+                anyhow!(
+                    "Seafile: no share link returned: {}",
+                    http::truncate(&v.to_string(), 300)
+                )
+            })?,
+            Err(create_err) => {
+                // Probably exists already: look it up. If that fails too, report why the
+                // creation failed (e.g. password policy, permissions), not the lookup.
+                let existing = http::send_json(
+                    client
+                        .get(format!("{base}/api/v2.1/share-links/"))
+                        .query(&[("repo_id", repo), ("path", path)])
+                        .header("Authorization", auth),
+                )
+                .ok()
+                .and_then(|v| json_str(&v, "0.link"));
+                match existing {
+                    Some(link) => link,
+                    None => return Err(create_err.context("Seafile: creating share link")),
+                }
+            }
         };
-        let link = link.ok_or_else(|| anyhow!("Seafile: no share link returned"))?;
         Ok(if cfg.bool("direct_link") {
             format!("{}/?raw=1", link.trim_end_matches('/'))
         } else {

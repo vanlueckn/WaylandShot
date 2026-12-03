@@ -591,18 +591,29 @@ async fn upload_with_task(
         (cfg.uploaders.clone(), cfg.app.retry_upload_count, sec)
     };
     let host = host_name(&dest, &uploaders);
-    // Progress reporting from the worker thread.
+    // Progress reporting from the worker thread, throttled to changes of at least 1% or
+    // 100 ms so the main loop is not flooded.
     let (ptx, prx) = async_channel::unbounded::<f64>();
-    let ctx = UploadContext {
+    let last = std::sync::Mutex::new((-1.0f64, std::time::Instant::now()));
+    let ctx = upload::prompt::with_dialogs(UploadContext {
         progress: Some(Arc::new(move |done, total| {
-            let _ = ptx.try_send(if total == 0 {
+            let p = if total == 0 {
                 0.0
             } else {
                 done as f64 / total as f64
-            });
+            };
+            let mut l = last.lock().unwrap();
+            if p != l.0
+                && ((p - l.0).abs() >= 0.01
+                    || p >= 1.0
+                    || l.1.elapsed() >= std::time::Duration::from_millis(100))
+            {
+                *l = (p, std::time::Instant::now());
+                let _ = ptx.try_send(p);
+            }
         })),
         ..task.borrow().upload_ctx.clone()
-    };
+    });
     update(task, |t| {
         t.status = TaskStatus::Uploading;
         t.host = host;
@@ -610,9 +621,13 @@ async fn upload_with_task(
     });
     {
         let task = task.clone();
+        let prx = prx.clone();
         glib_spawn(async move {
             while let Ok(p) = prx.recv().await {
-                update(&task, |t| t.progress = p);
+                // Late updates must not move a finished task's progress backwards.
+                if task.borrow().status == TaskStatus::Uploading {
+                    update(&task, |t| t.progress = p);
+                }
             }
         });
     }
@@ -620,27 +635,35 @@ async fn upload_with_task(
     destinations.extend(secondaries.into_iter().filter(|s| !s.is_empty()));
     destinations.dedup();
 
-    let (result, uploaders) = blocking(move || {
+    let (result, changes) = blocking(move || {
+        let before = uploaders.clone();
         let mut uploaders = uploaders;
         let mut last_err = anyhow!("no destination");
-        for dest in &destinations {
-            for attempt in 0..=retries {
-                if ctx.cancelled.load(Ordering::Relaxed) {
-                    return (Err(anyhow!("Upload stopped")), uploaders);
-                }
-                match upload_once(&mut uploaders, dest, eff_cat, &payload, &ctx) {
-                    Ok(r) => return (Ok((r, dest.clone())), uploaders),
-                    Err(e) => {
-                        log::warn!("Upload to {dest} failed (attempt {}): {e:#}", attempt + 1);
-                        last_err = e;
+        let result = 'outer: {
+            for dest in &destinations {
+                for attempt in 0..=retries {
+                    if ctx.cancelled.load(Ordering::Relaxed) {
+                        break 'outer Err(anyhow!("Upload stopped"));
+                    }
+                    match upload_once(&mut uploaders, dest, eff_cat, &payload, &ctx) {
+                        Ok(r) => break 'outer Ok((r, dest.clone())),
+                        Err(e) => {
+                            log::warn!("Upload to {dest} failed (attempt {}): {e:#}", attempt + 1);
+                            last_err = e;
+                        }
                     }
                 }
             }
-        }
-        (Err(last_err), uploaders)
+            Err(last_err)
+        };
+        (result, uploaders.changes_since(&before))
     })
     .await;
-    a.merge_uploader_settings(uploaders);
+    // End the progress forwarder and drop the progress sender kept in the task's context
+    // (otherwise task → context → sender keeps the forwarder, and with it the task, alive).
+    prx.close();
+    task.borrow_mut().upload_ctx.progress = None;
+    a.merge_uploader_settings(changes);
     let (mut r, used) = result?;
     if !r.url.is_empty()
         && settings.upload.url_regex_replace
@@ -696,15 +719,15 @@ async fn shorten(settings: &TaskSettings, url: &str) -> Result<String> {
     let (dest, _) = destination(settings, Category::UrlShortener);
     let uploaders = a.config.borrow().uploaders.clone();
     let url = url.to_string();
-    let (r, uploaders) = blocking(move || {
-        let mut u = uploaders;
+    let (r, changes) = blocking(move || {
+        let mut u = uploaders.clone();
         let r = upload::with_service(&dest, &mut u, |s, cfg| {
             s.shorten_url(cfg, &UploadContext::default(), &url)
         });
-        (r, u)
+        (r, u.changes_since(&uploaders))
     })
     .await;
-    a.merge_uploader_settings(uploaders);
+    a.merge_uploader_settings(changes);
     Ok(r?.shortened_url)
 }
 

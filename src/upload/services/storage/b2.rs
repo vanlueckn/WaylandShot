@@ -129,18 +129,19 @@ impl Service for B2 {
             let upload_url =
                 json_str(&up, "uploadUrl").ok_or_else(|| anyhow!("B2: no uploadUrl"))?;
             let upload_token = json_str(&up, "authorizationToken").unwrap_or_default();
-            let resp = http::client()
-                .post(&upload_url)
-                .header("Authorization", upload_token)
-                .header("X-Bz-File-Name", encode_path(&name))
-                .header("Content-Type", &req.mime)
-                .header("X-Bz-Content-Sha1", &sha1)
-                .body(http::body(req.data, ctx))
-                .send();
+            let resp = http::send(
+                http::client()
+                    .post(&upload_url)
+                    .header("Authorization", upload_token)
+                    .header("X-Bz-File-Name", encode_path(&name))
+                    .header("Content-Type", &req.mime)
+                    .header("X-Bz-Content-Sha1", &sha1)
+                    .body(http::body(req.data, ctx)),
+            );
             let resp = match resp {
                 Ok(r) => r,
                 Err(e) => {
-                    last_err = Some(anyhow!(e).context("B2 upload failed"));
+                    last_err = Some(e.context("B2 upload failed"));
                     continue;
                 }
             };

@@ -282,12 +282,11 @@ impl Service for NullPointer {
             }
             form = form.text("expires", expires);
         }
-        let resp = http::client()
+        let rb = http::client()
             .post(format!("{base}/"))
             .header(reqwest::header::USER_AGENT, http::USER_AGENT)
-            .multipart(form)
-            .send()
-            .context("request failed")?;
+            .multipart(form);
+        let resp = http::send(rb)?;
         let token = resp
             .headers()
             .get("X-Token")
@@ -952,15 +951,14 @@ impl Service for YouTube {
         let token = oauth::access_token(cfg, GOOGLE_TOKEN_URL)?;
         let client = http::client();
         let meta = youtube_metadata(req.file_name, &cfg.str("description"), &cfg.str("privacy"));
-        let resp = client
+        let rb = client
             .post("https://www.googleapis.com/upload/youtube/v3/videos")
             .query(&[("uploadType", "resumable"), ("part", "snippet,status")])
             .bearer_auth(&token)
             .header("X-Upload-Content-Length", req.data.len().to_string())
             .header("X-Upload-Content-Type", &req.mime)
-            .json(&meta)
-            .send()
-            .context("request failed")?;
+            .json(&meta);
+        let resp = http::send(rb)?;
         let location = resp
             .headers()
             .get(reqwest::header::LOCATION)
@@ -1067,7 +1065,7 @@ impl Service for PutHost {
         if cfg.int("max_downloads") > 0 {
             rb = rb.header("Max-Downloads", cfg.int("max_downloads").to_string());
         }
-        let resp = rb.send().context("request failed")?;
+        let resp = http::send(rb)?;
         let delete = resp
             .headers()
             .get("X-Url-Delete")
