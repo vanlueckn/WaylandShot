@@ -50,6 +50,9 @@ ones you already have keep working.
 | Arch Linux (AUR) | `yay -S waylandshot` (builds from source) or `yay -S waylandshot-bin` |
 | Omarchy | `sudo pacman -S waylandshot`, once the package is in the Omarchy repository |
 | Flatpak | `flatpak install flathub io.github.vanlueckn.WaylandShot`, once it is on Flathub. Every [GitHub release](https://github.com/vanlueckn/WaylandShot/releases) also has a `.flatpak` bundle. |
+| Fedora (COPR) | `sudo dnf copr enable vanlueckn/waylandshot && sudo dnf install waylandshot`, once the COPR project is set up |
+| openSUSE (OBS) | `opi waylandshot`, or add the repository from [build.opensuse.org](https://build.opensuse.org/package/show/home:vanlueckn/waylandshot), once the OBS project is set up |
+| Nix | `nix run https://github.com/vanlueckn/WaylandShot/archive/main.tar.gz` (a flake; the `github:` shorthand does not work because the repository uses SHA-256 object names). `nix-env -iA nixpkgs.waylandshot` or `pkgs.waylandshot`, once it is in nixpkgs. |
 | crates.io | `cargo install waylandshot` (needs the [build dependencies](#building-from-source)). This installs the binary only; for the desktop file and icon, which the GlobalShortcuts portal needs, use a release tarball or [build from source](#building-from-source). |
 | GitHub releases | Download `waylandshot-x86_64-linux.tar.gz`, unpack it and run `./install.sh` |
 
@@ -267,13 +270,15 @@ On every push to `main`, release-plz opens or updates a release PR with the next
 the CHANGELOG. Merging that PR tags `vX.Y.Z` and runs `.github/workflows/release.yml`, which:
 
 1. creates a draft GitHub release and publishes the crate to crates.io,
-2. attaches the x86_64 tarball and the Flatpak bundle to the draft,
+2. attaches the x86_64 tarball, the vendored crates and the Flatpak bundle to the draft,
 3. publishes the release (the repository uses immutable releases, which accept no assets
    after publishing),
 4. updates the AUR packages `waylandshot` and `waylandshot-bin`,
-5. opens a pull request on the Flathub repository.
+5. opens a pull request on the Flathub repository,
+6. builds the RPM on Fedora COPR and the openSUSE Build Service (`packaging/rpm/README.md`).
 
-Omarchy watches the GitHub releases itself (see `packaging/omarchy/README.md`).
+The release also carries `waylandshot-X.Y.Z-vendor.tar.xz`, every crate in `Cargo.lock`, for
+builds without network access. Nixpkgs updates itself (`packaging/nix/README.md`). Omarchy watches the GitHub releases itself (see `packaging/omarchy/README.md`).
 
 To start the first release, or a release without a release PR, go to the Actions tab and run
 *Release → Run workflow → release_now*. The secrets the workflow uses are listed at the top of

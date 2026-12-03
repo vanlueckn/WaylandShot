@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<!-- Open Build Service worker requirements: the Rust release build needs more than the defaults. -->
+<constraints>
+  <hardware>
+    <disk>
+      <size unit="G">10</size>
+    </disk>
+    <memory>
+      <size unit="G">8</size>
+    </memory>
+  </hardware>
+</constraints>
