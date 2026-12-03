@@ -215,7 +215,7 @@ pub async fn before_upload(_app: &App, name: &str, img: Option<&RgbaImage>) -> b
 
 /// ShareX "After upload" window: links with copy/open buttons and QR code.
 pub fn after_upload_window(app: &App, r: &UploadResult, file: Option<&Path>) {
-    let (win, view, _) = tool_window(&app.gtk, "Upload completed", 560, 460);
+    let (win, view, _) = tool_window(&app.gtk, "Upload completed", 560, 640);
     let page = adw::PreferencesPage::new();
     let group = adw::PreferencesGroup::builder().title("Links").build();
     let mut entries: Vec<(&str, String)> = vec![
