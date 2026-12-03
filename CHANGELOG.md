@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/vanlueckn/WaylandShot/compare/v0.1.0...v0.1.1) - 2026-12-03
+
+### Bug fixes
+
+- *(ci)* attach release assets to a draft before publishing ([#7](https://github.com/vanlueckn/WaylandShot/pull/7))
+
 ## [0.1.0] - 2026-12-03
 
 First release.
