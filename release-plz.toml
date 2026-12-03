@@ -1,0 +1,36 @@
+# release-plz: opens a release PR (version bump + CHANGELOG from Conventional Commits) and,
+# when that PR is merged, tags vX.Y.Z, publishes to crates.io and creates the GitHub release.
+# The release workflow then attaches binaries and the Flatpak and updates the AUR packages.
+
+[workspace]
+# Only release when a release PR is merged, never on an ordinary push to main.
+release_always = false
+# The release PR only touches Cargo.toml, Cargo.lock, CHANGELOG.md and the metainfo file.
+pr_labels = ["release"]
+pr_branch_prefix = "release-plz-"
+git_tag_name = "v{{ version }}"
+git_release_name = "WaylandShot {{ version }}"
+git_release_enable = true
+# A binary crate has no public API to check.
+semver_check = false
+# Publishing builds the crate in the release job's Arch container, which has every
+# system library; no second verification build is needed.
+publish_no_verify = true
+dependencies_update = false
+
+[changelog]
+protect_breaking_commits = true
+sort_commits = "oldest"
+commit_parsers = [
+  { message = "^Merge ", skip = true },
+  { message = "^feat", group = "Features" },
+  { message = "^fix", group = "Bug fixes" },
+  { message = "^perf", group = "Performance" },
+  { message = "^doc", group = "Documentation" },
+  { message = "^refactor", group = "Refactoring" },
+  { message = "^chore\\(release\\)", skip = true },
+  { message = "^chore\\(deps\\)", group = "Dependencies" },
+  { message = "^(ci|build)", group = "Build and CI" },
+  { message = "^chore", group = "Miscellaneous" },
+  { message = ".*", group = "Other" },
+]

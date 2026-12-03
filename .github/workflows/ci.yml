@@ -3,7 +3,6 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -146,71 +145,3 @@ jobs:
       # Use rustup's cargo directly: mise.toml wraps `cargo` with mbx, which this job skips.
       - name: cargo deny check
         run: CARGO="$HOME/.cargo/bin/cargo" cargo-deny --log-level warn check
-
-  release:
-    name: Release build
-    needs: [check, deny]
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    container: archlinux:base-devel
-    # Creating the GitHub release needs write access (the workflow default is read-only).
-    permissions:
-      contents: write
-    steps:
-      # See the check job: no hashFiles() before the checkout.
-      - name: Cache pacman packages
-        uses: actions/cache@v6
-        with:
-          path: /var/cache/pacman/pkg
-          key: pacman-${{ runner.os }}-${{ github.job }}-${{ github.run_id }}
-          restore-keys: pacman-${{ runner.os }}-${{ github.job }}-
-
-      - name: Install system dependencies
-        run: |
-          pacman -Syu --noconfirm --needed \
-            git curl rust clang mold \
-            gtk4 libadwaita gtk4-layer-shell dbus libssh2 openssl pkgconf
-
-      # The repository uses SHA-256 object names; actions/checkout only creates SHA-1 repos.
-      - name: Checkout
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git init -q --object-format=sha256 .
-          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
-          git checkout -q FETCH_HEAD
-
-      - uses: jdx/mise-action@v5
-        with:
-          install_args: mr-boxington
-          cache: true
-
-      - name: Restore mbx cache
-        uses: actions/cache@v6
-        with:
-          path: /mbx-cache
-          key: mbx-dist-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            mbx-dist-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
-            mbx-dist-${{ runner.os }}-
-
-      - name: Build (dist profile)
-        run: mbx build --profile dist --locked
-
-      - name: Package
-        run: |
-          mkdir -p dist
-          cp target/dist/waylandshot dist/
-          cp -r README.md LICENSE install.sh data dist/
-          tar -C dist -czf waylandshot-x86_64-linux.tar.gz .
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: waylandshot-x86_64-linux
-          path: waylandshot-x86_64-linux.tar.gz
-
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3
-        with:
-          files: waylandshot-x86_64-linux.tar.gz

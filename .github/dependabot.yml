@@ -1,0 +1,43 @@
+# Dependency updates. Minor and patch bumps are grouped into one weekly PR per ecosystem;
+# major bumps come as separate PRs. New releases wait a few days before they are proposed,
+# so yanked or compromised versions are less likely to land. CI (clippy, nextest,
+# cargo-deny) runs on every PR.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Berlin
+    cooldown:
+      default-days: 5
+      semver-major-days: 14
+    open-pull-requests-limit: 10
+    versioning-strategy: increase-if-necessary
+    commit-message:
+      prefix: "chore(deps)"
+    labels: [dependencies, rust]
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+      gtk-rs:
+        patterns: ["gtk4*", "gdk4*", "gsk4*", "glib*", "gio*", "cairo-rs*", "pango*", "pangocairo*", "libadwaita*", "graphene*", "gdk-pixbuf*"]
+        update-types: [major]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Berlin
+    cooldown:
+      default-days: 5
+    commit-message:
+      prefix: "ci"
+    labels: [dependencies, ci]
+    groups:
+      actions:
+        patterns: ["*"]

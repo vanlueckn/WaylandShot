@@ -236,7 +236,9 @@ impl Service for S3 {
         };
 
         let payload_hash = sha256_hex(req.data);
-        let amz_date = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let amz_date = jiff::Timestamp::now()
+            .strftime("%Y%m%dT%H%M%SZ")
+            .to_string();
         let storage_class = cfg.str("storage_class");
         let mut headers: Vec<(&str, &str)> = vec![
             ("host", &host_header),

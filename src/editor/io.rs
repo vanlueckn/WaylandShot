@@ -172,8 +172,8 @@ pub fn save_as(ed: &Rc<Editor>) {
             if let Some(dir) = dirs::picture_dir() {
                 dialog.set_initial_folder(Some(&gio::File::for_path(dir)));
             }
-            let name = chrono::Local::now()
-                .format("Screenshot_%Y-%m-%d_%H-%M-%S.png")
+            let name = jiff::ZonedDateTime::now()
+                .strftime("Screenshot_%Y-%m-%d_%H-%M-%S.png")
                 .to_string();
             dialog.set_initial_name(Some(&name));
         }

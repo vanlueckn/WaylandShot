@@ -1,0 +1,32 @@
+name: Release metadata
+
+# release-plz bumps the version on its release-plz-* branch; add the matching <release>
+# entry to the AppStream metainfo file so Flathub and software centers show it.
+on:
+  push:
+    branches: ["release-plz-**"]
+
+permissions:
+  contents: write
+
+jobs:
+  metainfo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        env:
+          GIT_TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GIT_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth=1 origin "$GITHUB_REF_NAME"
+          git checkout -q -B "$GITHUB_REF_NAME" FETCH_HEAD
+
+      - name: Add release entry
+        run: |
+          python3 packaging/update-metainfo.py
+          if git diff --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "chore(release): add release to metainfo"
+          git push -q origin "HEAD:$GITHUB_REF_NAME"

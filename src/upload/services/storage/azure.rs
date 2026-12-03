@@ -125,8 +125,8 @@ impl Service for Azure {
         let sas = cfg.str("sas_token");
         let sas = sas.trim().trim_start_matches('?');
 
-        let date = chrono::Utc::now()
-            .format("%a, %d %b %Y %H:%M:%S GMT")
+        let date = jiff::Timestamp::now()
+            .strftime("%a, %d %b %Y %H:%M:%S GMT")
             .to_string();
         let ms_headers = [
             ("x-ms-blob-type", "BlockBlob"),

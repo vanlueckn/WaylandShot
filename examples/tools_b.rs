@@ -28,7 +28,7 @@ fn sample() -> RgbaImage {
 fn main() {
     let which = std::env::args().nth(1).unwrap_or_else(|| "effects".into());
     let app = adw::Application::builder()
-        .application_id("dev.waylandshot.ToolsB")
+        .application_id("io.github.vanlueckn.WaylandShot.ToolsB")
         .build();
     app.connect_activate(move |app| {
         tools::host::install(tools::host::Host {

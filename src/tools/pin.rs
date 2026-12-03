@@ -94,7 +94,7 @@ impl Pin {
     fn save_as(self: &Rc<Self>) {
         let name = format!(
             "pin-{}.png",
-            chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")
+            jiff::ZonedDateTime::now().strftime("%Y-%m-%d_%H-%M-%S")
         );
         let dlg = gtk::FileDialog::builder()
             .title("Save pinned image")

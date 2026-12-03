@@ -15,7 +15,6 @@ mod seafile;
 mod webdav;
 
 use crate::upload::{Category, Field, FileRequest, SettingsExt};
-use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
 use rand::Rng;
 use serde_json::Value;
 
@@ -57,7 +56,7 @@ pub(crate) fn custom_url_field(label: &'static str) -> Field {
 }
 
 /// Expand ShareX-like name pattern placeholders using the given time.
-pub(crate) fn expand_pattern_at<Tz: TimeZone>(pattern: &str, now: &DateTime<Tz>) -> String {
+pub(crate) fn expand_pattern_at(pattern: &str, now: &jiff::ZonedDateTime) -> String {
     const MONTHS: [&str; 12] = [
         "January",
         "February",
@@ -89,7 +88,7 @@ pub(crate) fn expand_pattern_at<Tz: TimeZone>(pattern: &str, now: &DateTime<Tz>)
             (8, 0)
         };
         let (rep, used): (String, usize) = if tail.starts_with("unix") {
-            (now.timestamp().to_string(), 4)
+            (now.timestamp().as_second().to_string(), 4)
         } else if tail.starts_with("guid") {
             (uuid::Uuid::new_v4().to_string(), 4)
         } else if let Some(t) = tail.strip_prefix("ra") {
@@ -105,11 +104,11 @@ pub(crate) fn expand_pattern_at<Tz: TimeZone>(pattern: &str, now: &DateTime<Tz>)
                 2 + extra,
             )
         } else if tail.starts_with("mon") {
-            (MONTHS[now.month0() as usize].to_string(), 3)
+            (MONTHS[(now.month() - 1) as usize].to_string(), 3)
         } else if tail.starts_with("mo") {
             (format!("{:02}", now.month()), 2)
         } else if tail.starts_with("ms") {
-            (format!("{:03}", now.timestamp_subsec_millis().min(999)), 2)
+            (format!("{:03}", now.subsec_nanosecond() / 1_000_000), 2)
         } else if tail.starts_with("mi") {
             (format!("{:02}", now.minute()), 2)
         } else if tail.starts_with("yy") {
@@ -133,7 +132,7 @@ pub(crate) fn expand_pattern_at<Tz: TimeZone>(pattern: &str, now: &DateTime<Tz>)
 }
 
 pub(crate) fn expand_pattern(pattern: &str) -> String {
-    expand_pattern_at(pattern, &Local::now())
+    expand_pattern_at(pattern, &jiff::ZonedDateTime::now())
 }
 
 pub(crate) fn random_alnum(n: usize) -> String {
@@ -266,11 +265,13 @@ pub(crate) fn home_url(home: &str, dir: &str, append_dir: bool, name: &str) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
 
     #[test]
     fn pattern_expansion() {
-        let t = Utc.with_ymd_and_hms(2024, 3, 7, 9, 5, 2).unwrap();
+        let t = jiff::civil::date(2024, 3, 7)
+            .at(9, 5, 2, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap();
         assert_eq!(
             expand_pattern_at("screens/%y/%mo/%d", &t),
             "screens/2024/03/07"

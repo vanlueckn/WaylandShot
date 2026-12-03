@@ -9,12 +9,13 @@ bin="$here/waylandshot"
 [ -x "$bin" ] || bin="$here/target/release/waylandshot"
 [ -x "$bin" ] || { echo "waylandshot binary not found; build it first: cargo build --profile dist" >&2; exit 1; }
 data="$here/data"
-id=dev.waylandshot.WaylandShot
+id=io.github.vanlueckn.WaylandShot
 
 install -Dm755 "$bin" "$PREFIX/bin/waylandshot"
 install -Dm644 "$data/$id.desktop" "$PREFIX/share/applications/$id.desktop"
 install -Dm644 "$data/$id.svg" "$PREFIX/share/icons/hicolor/scalable/apps/$id.svg"
 install -Dm644 "$data/$id.xml" "$PREFIX/share/mime/packages/$id.xml"
+install -Dm644 "$data/$id.metainfo.xml" "$PREFIX/share/metainfo/$id.metainfo.xml"
 
 command -v update-mime-database >/dev/null && update-mime-database "$PREFIX/share/mime" || true
 command -v update-desktop-database >/dev/null && update-desktop-database "$PREFIX/share/applications" || true

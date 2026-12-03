@@ -25,6 +25,22 @@ pub struct HistoryItem {
     pub process_name: String,
 }
 
+/// RFC 3339 with the local offset, e.g. `2026-12-03T02:00:00.5+01:00`.
+pub fn format_date(t: &jiff::ZonedDateTime) -> String {
+    t.timestamp().display_with_offset(t.offset()).to_string()
+}
+
+/// `YYYY-MM-DD HH:MM:SS` in `tz` for an RFC 3339 history date; empty if it does not parse.
+pub fn display_date(date: &str, tz: jiff::tz::TimeZone) -> String {
+    date.parse::<jiff::Timestamp>()
+        .map(|t| {
+            t.to_zoned_datetime(tz)
+                .strftime("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
 impl HistoryItem {
     pub fn best_url(&self) -> &str {
         if !self.shortened_url.is_empty() {
@@ -125,5 +141,34 @@ pub fn trim(max: usize) {
     let items = load();
     if items.len() > max {
         rewrite_locked(&items[..max]);
+    }
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+    use jiff::tz::{Offset, TimeZone};
+
+    #[test]
+    fn dates_round_trip_and_read_old_entries() {
+        let cet = TimeZone::fixed(Offset::from_hours(1).unwrap());
+        // Written by older versions (chrono `to_rfc3339`).
+        assert_eq!(
+            display_date("2026-12-02T23:10:05.123456789+01:00", cet.clone()),
+            "2026-12-02 23:10:05"
+        );
+        assert_eq!(
+            display_date("2026-12-02T22:10:05Z", cet.clone()),
+            "2026-12-02 23:10:05"
+        );
+        assert_eq!(display_date("not a date", cet.clone()), "");
+
+        let t = jiff::civil::date(2026, 3, 4)
+            .at(5, 6, 7, 500_000_000)
+            .to_zoned_datetime(cet.clone())
+            .unwrap();
+        let s = format_date(&t);
+        assert_eq!(s, "2026-03-04T05:06:07.5+01:00");
+        assert_eq!(display_date(&s, cet), "2026-03-04 05:06:07");
     }
 }

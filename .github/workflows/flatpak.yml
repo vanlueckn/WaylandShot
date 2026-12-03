@@ -1,0 +1,80 @@
+name: Flatpak
+
+# Builds the Flatpak bundle. Runs on pull requests that touch the packaging or the
+# dependencies, and is called by the release workflow for every release.
+on:
+  pull_request:
+    paths:
+      - packaging/flatpak/**
+      - data/**
+      - Cargo.lock
+      - .github/workflows/flatpak.yml
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref (tag) to build
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flatpak-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REF: ${{ inputs.ref || github.sha }}
+
+jobs:
+  cargo-sources:
+    name: Vendor crates
+    runs-on: ubuntu-latest
+    steps:
+      # The repository uses SHA-256 object names; actions/checkout only creates SHA-1 repos.
+      - name: Checkout
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 --no-tags origin "$REF"
+          git checkout -q FETCH_HEAD
+
+      - name: Generate cargo-sources.json
+        run: |
+          python3 -m pip install --quiet --user aiohttp tomlkit
+          packaging/flatpak/generate-cargo-sources.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cargo-sources
+          path: packaging/flatpak/cargo-sources.json
+
+  build:
+    name: Build bundle
+    needs: cargo-sources
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    steps:
+      - name: Checkout
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 --no-tags origin "$REF"
+          git checkout -q FETCH_HEAD
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: cargo-sources
+          path: packaging/flatpak
+
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: packaging/flatpak/io.github.vanlueckn.WaylandShot.yml
+          bundle: waylandshot.flatpak
+          upload-artifact: true
+          artifact-name: waylandshot-flatpak
+          cache-key: flatpak-builder-${{ hashFiles('packaging/flatpak/io.github.vanlueckn.WaylandShot.yml') }}

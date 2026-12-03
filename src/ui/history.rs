@@ -415,13 +415,7 @@ fn matches(item: &HistoryItem, q: &str) -> bool {
 }
 
 fn list_row(item: &HistoryItem) -> adw::ActionRow {
-    let date = chrono::DateTime::parse_from_rfc3339(&item.date)
-        .map(|d| {
-            d.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M:%S")
-                .to_string()
-        })
-        .unwrap_or_default();
+    let date = crate::history::display_date(&item.date, jiff::tz::TimeZone::system());
     let subtitle = if item.best_url().is_empty() {
         item.file_path.clone()
     } else {

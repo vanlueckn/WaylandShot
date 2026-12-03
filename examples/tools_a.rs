@@ -11,7 +11,7 @@ use gtk::glib;
 fn main() -> glib::ExitCode {
     let tool = std::env::args().nth(1).unwrap_or_else(|| "color".into());
     let app = adw::Application::builder()
-        .application_id("dev.waylandshot.ToolsA")
+        .application_id("io.github.vanlueckn.WaylandShot.ToolsA")
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.connect_activate(move |app| {

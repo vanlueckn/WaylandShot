@@ -1,0 +1,134 @@
+# Flatpak manifest. CI builds it from the checkout (`type: dir`); the release workflow turns
+# the app source into the release tarball for Flathub. `cargo-sources.json` is generated
+# from Cargo.lock by packaging/flatpak/generate-cargo-sources.sh and is not committed.
+id: io.github.vanlueckn.WaylandShot
+runtime: org.gnome.Platform
+runtime-version: "51"
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: waylandshot
+finish-args:
+  - --socket=wayland
+  - --share=ipc
+  - --device=dri
+  # Uploads, URL shorteners and OAuth logins.
+  - --share=network
+  # Default folders for screenshots and recordings.
+  - --filesystem=xdg-pictures
+  - --filesystem=xdg-videos
+  # Hyprland IPC (window and monitor geometry).
+  - --filesystem=xdg-run/hypr
+  - --talk-name=org.freedesktop.Notifications
+  # Tray icon.
+  - --talk-name=org.kde.StatusNotifierWatcher
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/pkgconfig
+  - /share/man
+  - /share/doc
+  - /share/fish
+  - /share/zsh
+  - /share/bash-completion
+  - "*.a"
+  - "*.la"
+
+modules:
+  - name: gtk4-layer-shell
+    buildsystem: meson
+    config-opts:
+      - -Dexamples=false
+      - -Ddocs=false
+      - -Dtests=false
+      - -Dsmoke-tests=false
+      - -Dintrospection=false
+      - -Dvapi=false
+    sources:
+      - type: archive
+        url: https://github.com/wmww/gtk4-layer-shell/archive/refs/tags/v1.3.0.tar.gz
+        sha256: 1ebb01ab14e98afd1727f68f64981c37bd23305b1f131f5667c02b94cf593192
+
+  # Screen capture on wlroots compositors (Hyprland, Sway, niri, …).
+  - name: grim
+    buildsystem: meson
+    config-opts:
+      - -Djpeg=enabled
+      - -Dman-pages=disabled
+    sources:
+      - type: archive
+        url: https://gitlab.freedesktop.org/emersion/grim/-/releases/v1.5.0/downloads/grim-1.5.0.tar.gz
+        sha256: 99708950205d5bfd2e769519fcb6423a9f545175a29c46c7c1cf7965afc4b8eb
+
+  # Clipboard fallback when no window is open.
+  - name: wl-clipboard
+    buildsystem: meson
+    config-opts:
+      # Shell completions default to the read-only /usr prefix of the SDK.
+      - -Dzshcompletiondir=/app/share/zsh/site-functions
+      - -Dfishcompletiondir=/app/share/fish/vendor_completions.d
+    sources:
+      - type: archive
+        url: https://github.com/bugaevc/wl-clipboard/archive/refs/tags/v2.3.0.tar.gz
+        sha256: b4dc560973f0cd74e02f817ffa2fd44ba645a4f1ea94b7b9614dacc9f895f402
+
+  # H.264 encoder for screen recordings.
+  - name: x264
+    config-opts:
+      - --enable-shared
+      - --enable-pic
+      - --disable-cli
+    sources:
+      - type: archive
+        url: https://code.videolan.org/videolan/x264/-/archive/b35605ace3ddf7c1a5d67a2eb553f034aef41d55/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2
+        sha256: 6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224
+
+  # ffmpeg/ffprobe for GIFs, the video converter and thumbnails; libraries for wf-recorder.
+  # Stays on 7.1: wf-recorder still reads AVCodec::pix_fmts, which ffmpeg 8 removed.
+  - name: ffmpeg
+    config-opts:
+      - --enable-shared
+      - --disable-static
+      - --enable-gpl
+      - --enable-libx264
+      - --disable-doc
+      - --disable-debug
+      - --disable-ffplay
+    sources:
+      - type: archive
+        url: https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz
+        sha256: d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
+
+  # Screen recording through wlr-screencopy.
+  - name: wf-recorder
+    buildsystem: meson
+    config-opts:
+      - -Dpulse=disabled
+      - -Dpipewire=disabled
+    sources:
+      - type: archive
+        url: https://github.com/ammen99/wf-recorder/archive/refs/tags/v0.6.0.tar.gz
+        sha256: 52d2c952506d63708f9a8f1aacd4d6ca176287caf3507c8ff2882fa0390cb391
+
+  - name: waylandshot
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/waylandshot/cargo
+        CARGO_NET_OFFLINE: "true"
+    build-commands:
+      # The repository links with clang + mold, which the SDK does not ship.
+      - rm -f .cargo/config.toml
+      - cargo --offline build --release --locked
+      - install -Dm755 target/release/waylandshot -t /app/bin
+      - install -Dm644 data/${FLATPAK_ID}.desktop -t /app/share/applications
+      - install -Dm644 data/${FLATPAK_ID}.svg -t /app/share/icons/hicolor/scalable/apps
+      - install -Dm644 data/${FLATPAK_ID}.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 data/${FLATPAK_ID}.xml -t /app/share/mime/packages
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+      - cargo-sources.json

@@ -39,7 +39,7 @@ fn main() {
     let path = args.first().map(PathBuf::from);
 
     let app = adw::Application::builder()
-        .application_id("dev.waylandshot.EditorDemo")
+        .application_id("io.github.vanlueckn.WaylandShot.EditorDemo")
         .build();
     app.connect_activate(move |app| {
         let image = match &path {
