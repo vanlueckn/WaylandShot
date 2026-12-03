@@ -1,6 +1,6 @@
 [package]
 name = "waylandshot"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "ShareX-style screenshot, screen recording and upload tool for Wayland desktops"
 license = "MIT"
