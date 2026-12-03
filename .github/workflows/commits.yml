@@ -1,0 +1,51 @@
+name: Conventional Commits
+
+# release-plz builds the version bump and the CHANGELOG from commit messages, so every
+# commit that reaches main must follow Conventional Commits (see CONTRIBUTING.md).
+# A squash merge turns the PR title into the commit on main, so the title is checked too.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: PR title and commit messages
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      # Passed through the environment, never interpolated into the script.
+      TITLE: ${{ github.event.pull_request.title }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # The repository uses SHA-256 object names; actions/checkout only creates SHA-1 repos.
+      - name: Checkout
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 --no-tags origin "$HEAD_SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: Check the PR title
+        run: scripts/check-commit-msg.sh -m "$TITLE"
+
+      - name: Check every commit in the PR
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" \
+            --jq '.[].commit.message | split("\n")[0]' > subjects.txt
+          failed=0
+          while IFS= read -r subject; do
+            scripts/check-commit-msg.sh -m "$subject" || failed=1
+          done < subjects.txt
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::Reword these commits (git rebase -i, then force-push the branch). See CONTRIBUTING.md."
+            exit 1
+          fi
