@@ -515,11 +515,15 @@ fn toolbar_window(app: &adw::Application, rect: Rect) -> (gtk::Window, gtk::Labe
         // flush into the corner).
         const EDGE: i32 = 12;
         const BAR_H: i32 = 48;
+        // Above the region when it fits, else below it, so the bar stays out of the
+        // recording. Only a region that leaves no room on either side gets it on top.
         let local_y = rect.y - mon.y;
-        let y = if local_y > BAR_H + EDGE {
-            local_y - BAR_H - 4
+        let above = local_y - BAR_H - 4;
+        let below = local_y + rect.h + 6;
+        let y = if above >= EDGE || below + BAR_H + EDGE > mon.h {
+            above
         } else {
-            local_y + rect.h + 6
+            below
         };
         win.set_margin(Edge::Top, y.min(mon.h - BAR_H - EDGE).max(EDGE));
         win.set_margin(Edge::Left, (rect.x - mon.x).max(EDGE));

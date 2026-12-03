@@ -756,6 +756,18 @@ struct Shell {
     cancel: gtk::Button,
     /// Cancel flag of the running job, if any.
     job: RefCell<Option<Arc<AtomicBool>>>,
+    /// Set while a job runs; shared with the input's change handler.
+    busy: Rc<Cell<bool>>,
+    /// ffmpeg is on PATH.
+    ffmpeg: bool,
+}
+
+impl Shell {
+    /// Start is usable when ffmpeg exists, an input is set and no job is running.
+    fn update_start(&self) {
+        self.start
+            .set_sensitive(self.ffmpeg && !self.busy.get() && !self.input.text().trim().is_empty());
+    }
 }
 
 impl Shell {
@@ -806,10 +818,14 @@ fn shell(
         .label("Cancel")
         .visible(false)
         .build();
+    let busy = Rc::new(Cell::new(false));
+    let ffmpeg = which("ffmpeg").is_some();
     input.connect_changed(glib::clone!(
         #[weak]
         start,
-        move |e| start.set_sensitive(!e.text().trim().is_empty())
+        #[strong]
+        busy,
+        move |e| start.set_sensitive(ffmpeg && !busy.get() && !e.text().trim().is_empty())
     ));
     let header = adw::HeaderBar::new();
     header.pack_end(&start);
@@ -844,9 +860,8 @@ fn shell(
                 });
         }
     ));
-    if which("ffmpeg").is_none() {
+    if !ffmpeg {
         status.set_text("ffmpeg was not found in PATH. Install ffmpeg to use this tool.");
-        start.set_sensitive(false);
     }
     let sh = Shell {
         window: window.downgrade(),
@@ -857,6 +872,8 @@ fn shell(
         start,
         cancel,
         job: RefCell::new(None),
+        busy,
+        ffmpeg,
     };
     (sh, window)
 }
@@ -935,7 +952,8 @@ fn run_job(
     let cancel = Arc::new(AtomicBool::new(false));
     *sh.job.borrow_mut() = Some(cancel.clone());
     let (tx, rx) = async_channel::unbounded::<Msg>();
-    sh.start.set_sensitive(false);
+    sh.busy.set(true);
+    sh.update_start();
     sh.cancel.set_visible(true);
     sh.progress.set_fraction(0.0);
     sh.progress.set_visible(true);
@@ -952,12 +970,8 @@ fn run_job(
         });
         let _ = tx.send_blocking(Msg::Done(r.map_err(|e| e.to_string())));
     });
-    let (start, cancel_btn, progress, status) = (
-        sh.start.clone(),
-        sh.cancel.clone(),
-        sh.progress.clone(),
-        sh.status.clone(),
-    );
+    let (cancel_btn, progress, status) =
+        (sh.cancel.clone(), sh.progress.clone(), sh.status.clone());
     let w = Rc::downgrade(sh);
     glib::spawn_future_local(async move {
         while let Ok(m) = rx.recv().await {
@@ -971,18 +985,23 @@ fn run_job(
                             status.set_text(&msg);
                             super::host::with(|h| (h.notify)("WaylandShot", &msg));
                         }
-                        Err(e) => status.set_text(&format!("Failed: {e}")),
+                        Err(e) => {
+                            // A bar frozen at a partial value would look like stuck work.
+                            progress.set_visible(false);
+                            status.set_text(&format!("Failed: {e}"));
+                        }
                     }
                     break;
                 }
             }
         }
-        if let Some(sh) = w.upgrade() {
-            sh.job.borrow_mut().take();
-        }
         cancel_btn.disconnect(handler);
         cancel_btn.set_visible(false);
-        start.set_sensitive(true);
+        if let Some(sh) = w.upgrade() {
+            sh.job.borrow_mut().take();
+            sh.busy.set(false);
+            sh.update_start();
+        }
     });
 }
 

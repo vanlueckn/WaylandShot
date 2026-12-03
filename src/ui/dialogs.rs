@@ -219,15 +219,16 @@ pub async fn after_capture_window(
 }
 
 /// Confirm an upload (ShareX "Before upload" window). `host` is the destination's display
-/// name; when it is not set up yet, the dialog offers to open Destinations instead.
+/// name. When the upload is bound to fail (the host is not set up and nothing else can take
+/// over), the dialog offers to open Destinations instead of uploading.
 pub async fn before_upload(
     app: &App,
     name: &str,
     host: &str,
-    configured: bool,
+    will_fail: bool,
     img: Option<&RgbaImage>,
 ) -> bool {
-    let (heading, body) = if configured {
+    let (heading, body) = if !will_fail {
         (
             "Upload?".to_string(),
             format!("Upload \"{name}\" to {host}?"),
@@ -242,16 +243,12 @@ pub async fn before_upload(
     if let Some(img) = img {
         dialog.set_extra_child(Some(&picture_for(img, 320)));
     }
-    if configured {
+    if !will_fail {
         dialog.add_responses(&[("cancel", "Cancel"), ("upload", "Upload")]);
         dialog.set_response_appearance("upload", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("upload"));
     } else {
-        dialog.add_responses(&[
-            ("cancel", "Cancel"),
-            ("upload", "Upload Anyway"),
-            ("setup", "Open Destinations"),
-        ]);
+        dialog.add_responses(&[("cancel", "Cancel"), ("setup", "Open Destinations")]);
         dialog.set_response_appearance("setup", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("setup"));
     }
@@ -487,12 +484,13 @@ pub async fn text_input(
         let okc = ok.downgrade();
         let ph = placeholder.downgrade();
         tv.buffer().connect_changed(move |b| {
-            let has = b.char_count() > 0;
+            // Same rule as the initial state: whitespace alone is nothing to upload.
+            let text = b.text(&b.start_iter(), &b.end_iter(), false);
             if let Some(ok) = okc.upgrade() {
-                ok.set_sensitive(has);
+                ok.set_sensitive(!text.trim().is_empty());
             }
             if let Some(ph) = ph.upgrade() {
-                ph.set_visible(!has);
+                ph.set_visible(text.is_empty());
             }
         });
         let sc = gtk::ScrolledWindow::builder()

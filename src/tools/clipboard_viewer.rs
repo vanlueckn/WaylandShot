@@ -76,8 +76,6 @@ struct Ui {
     files: gtk::ListBox,
     info: gtk::Label,
     upload: gtk::Button,
-    /// Back from a format's raw bytes to the preview; only useful while raw data is shown.
-    show_preview: gtk::Button,
     content: RefCell<Content>,
     mimes: RefCell<Vec<String>>,
 }
@@ -174,7 +172,6 @@ impl Ui {
                     .build(),
             );
         }
-        self.show_preview.set_sensitive(false);
         *self.mimes.borrow_mut() = mimes.clone();
 
         let deser = formats.union_deserialize_types();
@@ -497,12 +494,21 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
         files,
         info,
         upload: upload.clone(),
-        show_preview: show_content.clone(),
         content: RefCell::new(Content::Empty),
         mimes: RefCell::new(Vec::new()),
     });
     let weak: Weak<Ui> = Rc::downgrade(&ui);
 
+    // "Show Preview" only makes sense while raw data is on screen. Following the stack
+    // avoids races with the asynchronous raw read and clipboard refreshes.
+    {
+        let b = show_content.downgrade();
+        ui.stack.connect_visible_child_name_notify(move |st| {
+            if let Some(b) = b.upgrade() {
+                b.set_sensitive(st.visible_child_name().as_deref() == Some("raw"));
+            }
+        });
+    }
     let w = weak.clone();
     refresh.connect_clicked(move |_| {
         if let Some(ui) = w.upgrade() {
@@ -512,7 +518,6 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
     let w = weak.clone();
     show_content.connect_clicked(move |_| {
         if let Some(ui) = w.upgrade() {
-            ui.show_preview.set_sensitive(false);
             let c = ui.content.borrow().clone();
             ui.set_content(c);
         }
@@ -520,7 +525,6 @@ pub fn open_clipboard_viewer(app: &adw::Application) {
     let w = weak.clone();
     formats.connect_row_activated(move |_, row| {
         if let Some(ui) = w.upgrade() {
-            ui.show_preview.set_sensitive(true);
             ui.show_raw(row.widget_name().to_string());
         }
     });

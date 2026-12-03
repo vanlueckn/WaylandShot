@@ -50,7 +50,7 @@ ones you already have keep working.
 | Arch Linux (AUR) | `yay -S waylandshot` (builds from source) or `yay -S waylandshot-bin` |
 | Omarchy | `sudo pacman -S waylandshot`, once the package is in the Omarchy repository |
 | Flatpak | `flatpak install flathub io.github.vanlueckn.WaylandShot`, once it is on Flathub. Every [GitHub release](https://github.com/vanlueckn/WaylandShot/releases) also has a `.flatpak` bundle. |
-| crates.io | `cargo install waylandshot` (needs the [build dependencies](#building-from-source); the desktop file and icon come from `install.sh`) |
+| crates.io | `cargo install waylandshot` (needs the [build dependencies](#building-from-source)). This installs the binary only; for the desktop file and icon, which the GlobalShortcuts portal needs, use a release tarball or [build from source](#building-from-source). |
 | GitHub releases | Download `waylandshot-x86_64-linux.tar.gz`, unpack it and run `./install.sh` |
 
 The Flatpak bundles grim, wl-clipboard, wf-recorder and ffmpeg. OCR (tesseract), automatic
@@ -162,7 +162,7 @@ Run `waylandshot --help` to list every action.
 | Storage | Amazon S3 and S3-compatible, Google Cloud Storage, Azure Blob Storage, Backblaze B2, FTP/FTPS/SFTP, WebDAV, Seafile, shared folder, email (SMTP) |
 | Cloud drives | Dropbox, Google Drive, OneDrive, Box, Nextcloud/ownCloud, MEGA, Put.io |
 | URL shorteners | bit.ly, is.gd, v.gd, TinyURL, YOURLS, Polr, Kutt, Zero Width Shortener |
-| URL sharing | Email, X (Twitter), Facebook, Reddit, Pinterest, Tumblr, LinkedIn, Bluesky, Mastodon, Pushbullet, Google image search, Bing visual search |
+| URL sharing | Email, X (Twitter), Facebook, Reddit, Pinterest, Tumblr, LinkedIn, Bluesky, Mastodon, Pushbullet, Google Lens, Bing visual search |
 | Custom | ShareX custom uploaders (`.sxcu`) |
 
 </details>
@@ -187,8 +187,8 @@ so there are two ways to bind them:
 1. **GlobalShortcuts portal** (KDE, GNOME, Hyprland with `xdg-desktop-portal-hyprland`): turned
    on by default. Change the keys in your desktop's shortcut settings. The portal only accepts
    installed apps, so run `./install.sh` first: it installs
-   `io.github.vanlueckn.WaylandShot.desktop` and puts `waylandshot` on your `PATH`. KDE asks
-   once to confirm the shortcuts.
+   `io.github.vanlueckn.WaylandShot.desktop` and copies `waylandshot` to `~/.local/bin`, which
+   must be on your `PATH`. KDE asks once to confirm the shortcuts.
 2. **Compositor bindings**: every action is a CLI command that is forwarded to the running
    instance. To get ready-made bindings, run:
 
@@ -252,9 +252,9 @@ mise run test   # cargo nextest run
 cargo run       # or: cargo run -- region
 ```
 
-CI (`.github/workflows/ci.yml`) runs fmt, clippy and nextest in an Arch Linux container with the
-same tools. It caches the mbx store and the pacman packages, and builds release archives with the
-`dist` profile (fat LTO).
+CI (`.github/workflows/ci.yml`) runs fmt, clippy, nextest and cargo-deny in an Arch Linux
+container with the same tools, and caches the mbx store and the pacman packages. Release
+archives are built with the `dist` profile (fat LTO) by `.github/workflows/release.yml`.
 
 <details>
 <summary><b>How releases work</b></summary>

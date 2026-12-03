@@ -230,6 +230,11 @@ impl Ui {
             .filter_map(|(i, p)| p.clone().map(|p| (i, p)))
             .collect();
         if jobs.is_empty() {
+            // A running job was cancelled above; its future returns without cleaning up.
+            self.progress.set_visible(false);
+            self.cancel_btn.set_visible(false);
+            self.compute.set_sensitive(false);
+            self.status.set_text("");
             return;
         }
         let algo = self.selected_algo();

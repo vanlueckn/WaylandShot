@@ -570,7 +570,7 @@ pub async fn run(job: Job, settings: TaskSettings, args: Vec<String>) {
             } else {
                 Some(args.join(" "))
             };
-            if let Some(t) = text.filter(|t| !t.is_empty()) {
+            if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
                 task::upload_text(t, settings).await;
             }
         }

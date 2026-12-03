@@ -5,7 +5,7 @@
 use adw::prelude::*;
 use gtk::{gio, glib};
 use image::RgbaImage;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -162,10 +162,13 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
         .sensitive(false)
         .build();
 
+    // Set while thumbnails are being created, so editing the list cannot start a second run.
+    let busy = Rc::new(Cell::new(false));
     let rebuild: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     *rebuild.borrow_mut() = Some(Box::new({
         let (list, files, rebuild) = (list.clone(), files.clone(), Rc::downgrade(&rebuild));
         let run = run.downgrade();
+        let busy = busy.clone();
         move || {
             list.remove_all();
             // remove_all() also drops the placeholder.
@@ -179,7 +182,7 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
             ));
             // Nothing to do without images.
             if let Some(r) = run.upgrade() {
-                r.set_sensitive(!files.borrow().is_empty());
+                r.set_sensitive(!busy.get() && !files.borrow().is_empty());
             }
             for (i, f) in files.borrow().iter().enumerate() {
                 let row = adw::ActionRow::builder()
@@ -341,6 +344,8 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
     run.connect_clicked(glib::clone!(
         #[strong]
         files,
+        #[strong]
+        busy,
         #[weak]
         status,
         #[weak]
@@ -365,6 +370,7 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
             if list.is_empty() {
                 return;
             }
+            busy.set(true);
             btn.set_sensitive(false);
             progress.set_fraction(0.0);
             progress.set_visible(true);
@@ -379,6 +385,7 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
                 }
             });
             let btn = btn.clone();
+            let (files, busy) = (files.clone(), busy.clone());
             glib::spawn_future_local(async move {
                 let (mut ok, mut errs) = (0, Vec::new());
                 while let Ok((i, r)) = rx.recv().await {
@@ -393,7 +400,9 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
                     msg.push_str(&format!("\n{}", errs.join("\n")));
                 }
                 status.set_text(&msg);
-                btn.set_sensitive(true);
+                progress.set_visible(false);
+                busy.set(false);
+                btn.set_sensitive(!files.borrow().is_empty());
             });
         }
     ));
