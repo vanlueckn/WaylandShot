@@ -7,6 +7,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -80,8 +83,29 @@ jobs:
       - name: Clippy
         run: mbx clippy --all-targets --locked -- -D warnings
 
+      - name: Docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: mbx doc --no-deps --locked
+
       - name: Tests (nextest)
         run: mbx nextest run --profile ci --locked
+
+      - name: Test summary
+        if: always()
+        run: |
+          xml=target/nextest/ci/junit.xml
+          [ -f "$xml" ] || exit 0
+          attr() { grep -o "<testsuites [^>]*" "$xml" | grep -o " $1=\"[0-9]*\"" | grep -o "[0-9]*"; }
+          {
+            echo "### Tests"
+            echo "| Run | Failed | Errors |"
+            echo "|---|---|---|"
+            echo "| $(attr tests) | $(attr failures) | $(attr errors) |"
+            failed=$(grep -o '<testcase name="[^"]*" classname="[^"]*"[^>]*>[[:space:]]*<failure' "$xml" \
+              | sed -E 's/<testcase name="([^"]*)".*/- `\1`/' || true)
+            if [ -n "$failed" ]; then printf '\n**Failed:**\n%s\n' "$failed"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Test report
         if: always()
@@ -95,9 +119,31 @@ jobs:
         if: always()
         run: mbx gc || true
 
+  deny:
+    name: Dependencies (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: Install cargo-deny via mise
+        uses: jdx/mise-action@v5
+        with:
+          install_args: cargo-deny
+          cache: true
+
+      # Advisories, licenses, banned crates and sources, configured in deny.toml.
+      # Use rustup's cargo directly: mise.toml wraps `cargo` with mbx, which this job skips.
+      - name: cargo deny check
+        run: CARGO="$HOME/.cargo/bin/cargo" cargo-deny --log-level warn check
+
   release:
     name: Release build
-    needs: check
+    needs: [check, deny]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     container: archlinux:base-devel

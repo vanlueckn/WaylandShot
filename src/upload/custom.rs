@@ -549,8 +549,8 @@ struct XmlNode {
 
 fn parse_xml(input: &str) -> Option<XmlNode> {
     use quick_xml::events::Event;
+    // Entity references arrive as separate events, so text is trimmed per node, not per chunk.
     let mut reader = quick_xml::Reader::from_str(input);
-    reader.config_mut().trim_text(true);
     let mut stack: Vec<XmlNode> = vec![XmlNode {
         name: "#document".into(),
         ..Default::default()
@@ -566,13 +566,27 @@ fn parse_xml(input: &str) -> Option<XmlNode> {
                 stack.last_mut()?.children.push(node);
             }
             Event::End(_) => {
-                let node = stack.pop()?;
+                let mut node = stack.pop()?;
+                node.text = node.text.trim().to_string();
                 stack.last_mut()?.children.push(node);
             }
             Event::Text(t) => {
                 if let Some(last) = stack.last_mut() {
-                    last.text
-                        .push_str(&t.unescape().map(|c| c.into_owned()).unwrap_or_default());
+                    last.text.push_str(&t.decode().ok()?);
+                }
+            }
+            Event::GeneralRef(r) => {
+                let resolved = match r.resolve_char_ref().ok()? {
+                    Some(c) => c.to_string(),
+                    None => {
+                        let name = r.decode().ok()?;
+                        quick_xml::escape::resolve_predefined_entity(&name)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("&{name};"))
+                    }
+                };
+                if let Some(last) = stack.last_mut() {
+                    last.text.push_str(&resolved);
                 }
             }
             Event::CData(t) => {
@@ -595,7 +609,7 @@ fn xml_node_from(e: &quick_xml::events::BytesStart) -> XmlNode {
         .map(|a| {
             (
                 String::from_utf8_lossy(a.key.local_name().as_ref()).into_owned(),
-                a.unescape_value()
+                a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
                     .map(|v| v.into_owned())
                     .unwrap_or_default(),
             )
@@ -980,6 +994,14 @@ mod tests {
         );
         assert_eq!(xml_select(x, "//thumb").as_deref(), Some("t"));
         assert_eq!(xml_select(x, "/rsp/@stat").as_deref(), Some("ok"));
+
+        // Entity and character references inside text and attributes.
+        let x = "<r a=\"x&amp;y\">\n  <u>https://h/?a=1&amp;b=2 &#x26; c&#33;</u>\n</r>";
+        assert_eq!(
+            xml_select(x, "/r/u").as_deref(),
+            Some("https://h/?a=1&b=2 & c!")
+        );
+        assert_eq!(xml_select(x, "/r/@a").as_deref(), Some("x&y"));
     }
 
     #[test]
