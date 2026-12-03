@@ -181,7 +181,7 @@ impl State {
                 row.connect_activated(move |_| {
                     let u = item.best_url();
                     if !u.is_empty() {
-                        crate::notify::open_uri(u);
+                        crate::notify::open_url(u);
                     } else if !item.file_path.is_empty() {
                         crate::notify::open_uri(&item.file_path);
                     }
@@ -276,7 +276,7 @@ fn item_menu(item: &HistoryItem, anchor: &gtk::Widget, x: f64, y: f64, st: Weak<
     let url = item.best_url().to_string();
     if !url.is_empty() {
         let u = url.clone();
-        add("Open URL", Box::new(move || crate::notify::open_uri(&u)));
+        add("Open URL", Box::new(move || crate::notify::open_url(&u)));
         let u = url.clone();
         add("Copy URL", Box::new(move || crate::clipboard::set_text(&u)));
         if !item.thumbnail_url.is_empty() {
@@ -295,7 +295,7 @@ fn item_menu(item: &HistoryItem, anchor: &gtk::Widget, x: f64, y: f64, st: Weak<
             let u = item.deletion_url.clone();
             add(
                 "Open deletion URL",
-                Box::new(move || crate::notify::open_uri(&u)),
+                Box::new(move || crate::notify::open_url(&u)),
             );
         }
         let u = url.clone();
@@ -535,9 +535,11 @@ pub fn open(a: &App, images: bool) {
         // Registered with the app for good: holds only a weak reference.
         let st = Rc::downgrade(&st);
         a.on_history_changed(move || {
-            if let Some(st) = st.upgrade() {
-                st.load();
-            }
+            let Some(st) = st.upgrade() else {
+                return false;
+            };
+            st.load();
+            true
         });
     }
     st.load();

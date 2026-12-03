@@ -245,7 +245,14 @@ pub fn after_upload_window(app: &App, r: &UploadResult, file: Option<&Path>) {
         open.add_css_class("flat");
         open.set_tooltip_text(Some("Open"));
         let v = value.clone();
-        open.connect_clicked(move |_| crate::notify::open_uri(&v));
+        let is_path = label == "File path";
+        open.connect_clicked(move |_| {
+            if is_path {
+                crate::notify::open_uri(&v);
+            } else {
+                crate::notify::open_url(&v);
+            }
+        });
         row.add_suffix(&copy);
         row.add_suffix(&open);
         group.add(&row);

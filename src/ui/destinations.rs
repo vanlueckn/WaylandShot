@@ -256,7 +256,7 @@ fn test_service(
         } else {
             let open = s.share_url(cfg, &ctx, "https://github.com/")?;
             if !open.is_empty() {
-                crate::notify::open_uri(&open);
+                crate::notify::open_url(&open);
             }
             return Ok(upload::UploadResult::url(open));
         };
@@ -991,13 +991,9 @@ pub fn open_custom(a: &App) {
                     .map(|n| format!("New uploader {n}"))
                     .find(|n| !list.iter().any(|c| c.name == *n))
                     .unwrap_or_default();
-                cfg.uploaders.add_custom(CustomUploaderItem {
-                    name,
-                    // Set explicitly: new multipart uploaders send the file as "file", whatever
-                    // the serde default for files without FileFormName is.
-                    file_form_name: "file".into(),
-                    ..Default::default()
-                })
+                // new_default sets FileFormName to "file" (the serde default is empty, as in ShareX).
+                cfg.uploaders
+                    .add_custom(CustomUploaderItem::new_default(name))
             };
             reload();
             if let Some(w) = w.upgrade() {
@@ -1098,9 +1094,11 @@ pub fn open_custom(a: &App) {
     {
         let reload = Rc::downgrade(&reload);
         a.on_config_changed(move || {
-            if let Some(reload) = reload.upgrade() {
-                reload();
-            }
+            let Some(reload) = reload.upgrade() else {
+                return false;
+            };
+            reload();
+            true
         });
     }
     win.connect_closed(|_| {

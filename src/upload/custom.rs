@@ -100,7 +100,6 @@ pub const DESTINATION_FLAGS: &[(&str, Category)] = &[
 impl CustomUploaderItem {
     /// A new uploader created in the UI: multipart upload with the file in the `file` field.
     // Remove the allow once the "New uploader" button in ui/destinations.rs calls this.
-    #[allow(dead_code)]
     pub fn new_default(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),

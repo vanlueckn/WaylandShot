@@ -15,9 +15,9 @@ pub struct App {
     pub gtk: adw::Application,
     pub config: RefCell<Config>,
     pub tasks: RefCell<Vec<TaskRef>>,
-    task_listeners: RefCell<Vec<Box<dyn Fn(&TaskRef, bool)>>>,
-    history_listeners: RefCell<Vec<Box<dyn Fn()>>>,
-    config_listeners: RefCell<Vec<Box<dyn Fn()>>>,
+    task_listeners: RefCell<Vec<Box<dyn Fn(&TaskRef, bool) -> bool>>>,
+    history_listeners: RefCell<Vec<Box<dyn Fn() -> bool>>>,
+    config_listeners: RefCell<Vec<Box<dyn Fn() -> bool>>>,
     pub recording: RefCell<Option<Recording>>,
     pub auto_capture: RefCell<Option<glib::SourceId>>,
     next_id: Cell<u64>,
@@ -50,15 +50,11 @@ impl App {
             tasks.insert(0, t.clone());
             tasks.truncate(max);
         }
-        for l in self.task_listeners.borrow().iter() {
-            l(&t, true);
-        }
+        notify_listeners(&self.task_listeners, |l| l(&t, true));
     }
 
     pub fn task_changed(&self, t: &TaskRef) {
-        for l in self.task_listeners.borrow().iter() {
-            l(t, false);
-        }
+        notify_listeners(&self.task_listeners, |l| l(t, false));
         // The tray only updates when the busy state actually flips (see TrayHandle::set_busy).
         if let Some(tray) = self.tray.borrow().as_ref() {
             let busy = self.tasks.borrow().iter().any(|t| {
@@ -71,22 +67,23 @@ impl App {
         }
     }
 
-    /// `f(task, is_new)` is called for new and updated tasks.
-    pub fn on_task(&self, f: impl Fn(&TaskRef, bool) + 'static) {
+    /// `f(task, is_new)` is called for new and updated tasks. Listeners return `false` once
+    /// they are dead (e.g. their window is gone) and are then dropped.
+    pub fn on_task(&self, f: impl Fn(&TaskRef, bool) -> bool + 'static) {
         self.task_listeners.borrow_mut().push(Box::new(f));
     }
 
     pub fn history_changed(&self) {
-        for l in self.history_listeners.borrow().iter() {
-            l();
-        }
+        notify_listeners(&self.history_listeners, |l| l());
     }
 
-    pub fn on_history_changed(&self, f: impl Fn() + 'static) {
+    /// See [`App::on_task`]: return `false` to unregister.
+    pub fn on_history_changed(&self, f: impl Fn() -> bool + 'static) {
         self.history_listeners.borrow_mut().push(Box::new(f));
     }
 
-    pub fn on_config_changed(&self, f: impl Fn() + 'static) {
+    /// See [`App::on_task`]: return `false` to unregister.
+    pub fn on_config_changed(&self, f: impl Fn() -> bool + 'static) {
         self.config_listeners.borrow_mut().push(Box::new(f));
     }
 
@@ -102,9 +99,7 @@ impl App {
         if let Some(tray) = self.tray.borrow().as_ref() {
             tray.refresh(&self.config.borrow());
         }
-        for l in self.config_listeners.borrow().iter() {
-            l();
-        }
+        notify_listeners(&self.config_listeners, |l| l());
     }
 
     /// Merge uploader settings changed by a worker (e.g. refreshed OAuth tokens). Only the keys
@@ -480,9 +475,43 @@ fn debug_snapshots(gtk_app: &adw::Application, dir: PathBuf) {
     });
 }
 
+/// Call every listener and drop the ones that report themselves dead (`false`). Listeners are
+/// only ever appended, so indices stay valid between the call and the clean-up.
+fn notify_listeners<F: ?Sized>(list: &RefCell<Vec<Box<F>>>, call: impl Fn(&F) -> bool) {
+    let dead: Vec<usize> = list
+        .borrow()
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !call(l))
+        .map(|(i, _)| i)
+        .collect();
+    if !dead.is_empty() {
+        let mut list = list.borrow_mut();
+        for i in dead.into_iter().rev() {
+            list.remove(i);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dead_listeners_are_dropped() {
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let list: RefCell<Vec<Box<dyn Fn() -> bool>>> = RefCell::new(Vec::new());
+        let c = calls.clone();
+        list.borrow_mut().push(Box::new(move || {
+            c.set(c.get() + 1);
+            true
+        }));
+        list.borrow_mut().push(Box::new(|| false));
+        notify_listeners(&list, |l| l());
+        assert_eq!(list.borrow().len(), 1);
+        notify_listeners(&list, |l| l());
+        assert_eq!(calls.get(), 2);
+    }
 
     fn args(a: &[&str]) -> Vec<String> {
         std::iter::once("waylandshot")

@@ -47,7 +47,16 @@ pub fn path() -> PathBuf {
     crate::config::config_file("history.jsonl")
 }
 
+/// Serialises every write (append and read-modify-write), since removals run on worker threads
+/// while captures append from the main thread.
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn append(item: &HistoryItem) {
+    let _guard = write_lock();
     let p = path();
     if let Some(parent) = p.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -82,8 +91,13 @@ pub fn load() -> Vec<HistoryItem> {
     items
 }
 
-/// Rewrite history without the given ids (and trimmed to `max` items).
+/// Replace the whole history with these items.
 pub fn rewrite(items_newest_first: &[HistoryItem]) {
+    let _guard = write_lock();
+    rewrite_locked(items_newest_first);
+}
+
+fn rewrite_locked(items_newest_first: &[HistoryItem]) {
     let mut out = String::new();
     for item in items_newest_first.iter().rev() {
         if let Ok(l) = serde_json::to_string(item) {
@@ -98,16 +112,18 @@ pub fn rewrite(items_newest_first: &[HistoryItem]) {
 }
 
 pub fn remove(ids: &[String]) {
+    let _guard = write_lock();
     let items: Vec<HistoryItem> = load()
         .into_iter()
         .filter(|i| !ids.contains(&i.id))
         .collect();
-    rewrite(&items);
+    rewrite_locked(&items);
 }
 
 pub fn trim(max: usize) {
+    let _guard = write_lock();
     let items = load();
     if items.len() > max {
-        rewrite(&items[..max]);
+        rewrite_locked(&items[..max]);
     }
 }

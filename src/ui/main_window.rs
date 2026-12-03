@@ -519,7 +519,7 @@ fn context_menu(task: &TaskRef, anchor: &gtk::Widget, x: f64, y: f64) {
     };
     if !r.url.is_empty() {
         let u = r.best_url().to_string();
-        add("Open URL", Box::new(move || crate::notify::open_uri(&u)));
+        add("Open URL", Box::new(move || crate::notify::open_url(&u)));
         let u = r.url.clone();
         add("Copy URL", Box::new(move || crate::clipboard::set_text(&u)));
         if !r.shortened_url.is_empty() {
@@ -545,7 +545,7 @@ fn context_menu(task: &TaskRef, anchor: &gtk::Widget, x: f64, y: f64) {
             let u = r.deletion_url.clone();
             add(
                 "Open deletion URL",
-                Box::new(move || crate::notify::open_uri(&u)),
+                Box::new(move || crate::notify::open_url(&u)),
             );
         }
         let u = r.best_url().to_string();
@@ -718,7 +718,7 @@ fn build_card(task: &TaskRef) -> Card {
             let ti = t.borrow();
             let url = ti.result.best_url().to_string();
             if !url.is_empty() {
-                crate::notify::open_uri(&url);
+                crate::notify::open_url(&url);
             } else if let Some(p) = &ti.file_path {
                 crate::notify::open_uri(&p.to_string_lossy());
             }
@@ -812,7 +812,7 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
             let (Some(flow), Some(stack), Some(cards)) =
                 (flow.upgrade(), stack.upgrade(), cards.upgrade())
             else {
-                return;
+                return false;
             };
             let id = t.borrow().id;
             if is_new {
@@ -823,6 +823,7 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
             } else if let Some(c) = cards.borrow().get(&id) {
                 update_card(c, &t.borrow());
             }
+            true
         });
     }
     {
@@ -834,7 +835,7 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
             let (Some(flow), Some(stack), Some(cards)) =
                 (flow.upgrade(), stack.upgrade(), cards.upgrade())
             else {
-                return;
+                return false;
             };
             let live: Vec<u64> = app().tasks.borrow().iter().map(|t| t.borrow().id).collect();
             let mut cards = cards.borrow_mut();
@@ -848,6 +849,7 @@ pub fn build(a: &App) -> adw::ApplicationWindow {
             if cards.is_empty() {
                 stack.set_visible_child_name("empty");
             }
+            true
         });
     }
 
