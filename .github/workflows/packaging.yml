@@ -1,6 +1,6 @@
 name: Packaging
 
-# Builds the RPM (Fedora and openSUSE) and the Nix package from the checkout. Runs on pull
+# Builds the RPM (openSUSE) and the Nix package from the checkout. Runs on pull
 # requests that touch the packaging or the dependencies.
 on:
   pull_request:
@@ -30,10 +30,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Fedora
-            image: registry.fedoraproject.org/fedora:latest
-            install: dnf install -y
-            install_local: dnf install -y
           - name: openSUSE Tumbleweed
             image: registry.opensuse.org/opensuse/tumbleweed:latest
             install: zypper --non-interactive install --no-recommends

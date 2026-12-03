@@ -7,7 +7,7 @@ name: Release
 #   3. publish the release (immutable releases accept no assets after this point)
 #   4. push the AUR packages `waylandshot` and `waylandshot-bin`
 #   5. open a pull request against the Flathub repository
-#   6. build the RPM on Fedora COPR and on the openSUSE Build Service
+#   6. update the RPM package on the openSUSE Build Service
 # Omarchy picks up new GitHub releases by itself (packaging/omarchy/README.md).
 #
 # Secrets (each step is skipped when its secret is missing):
@@ -16,10 +16,8 @@ name: Release
 #   CARGO_REGISTRY_TOKEN  crates.io API token with publish-update scope
 #   AUR_SSH_PRIVATE_KEY   SSH key registered with the AUR account that maintains the packages
 #   FLATHUB_TOKEN         PAT with write access to github.com/flathub/io.github.vanlueckn.WaylandShot
-#   COPR_CONFIG           contents of ~/.config/copr from https://copr.fedorainfracloud.org/api/
-#                         (the token expires after 180 days)
 #   OBS_USERNAME, OBS_PASSWORD  account on build.opensuse.org
-# Variables (optional): COPR_PROJECT (default: waylandshot), OBS_PROJECT (default: home:OBS_USERNAME)
+# Variable (optional): OBS_PROJECT (default: home:OBS_USERNAME)
 # Nixpkgs updates itself through its update bot (packaging/nix/README.md).
 on:
   push:
@@ -181,7 +179,7 @@ jobs:
           git fetch -q --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
           git checkout -q "$TAG"
 
-      # Used by the RPM builds (COPR, OBS), which have no network access.
+      # Used by the RPM build on the openSUSE Build Service, which has no network access.
       - name: Vendor and upload
         run: |
           packaging/rpm/vendor.sh "$VERSION"
@@ -322,45 +320,6 @@ jobs:
       - name: Skipped
         if: env.FLATHUB_TOKEN == ''
         run: echo "::notice::FLATHUB_TOKEN is not set; no Flathub pull request was opened"
-
-  copr:
-    name: Fedora COPR
-    needs: [release-plz, publish]
-    runs-on: ubuntu-latest
-    container: registry.fedoraproject.org/fedora:latest
-    env:
-      TAG: ${{ needs.release-plz.outputs.tag }}
-      VERSION: ${{ needs.release-plz.outputs.version }}
-      COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
-      COPR_PROJECT: ${{ vars.COPR_PROJECT || 'waylandshot' }}
-    steps:
-      - name: Install tools
-        if: env.COPR_CONFIG != ''
-        run: dnf install -y copr-cli rpm-build rpmdevtools git
-
-      - name: Checkout
-        if: env.COPR_CONFIG != ''
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git init -q --object-format=sha256 .
-          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          git fetch -q --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
-          git checkout -q "$TAG"
-
-      - name: Build the source RPM and submit it
-        if: env.COPR_CONFIG != ''
-        run: |
-          mkdir -p ~/.config
-          printf '%s\n' "$COPR_CONFIG" > ~/.config/copr
-          packaging/rpm/set-version.sh "$VERSION"
-          spectool -g -C . packaging/rpm/waylandshot.spec
-          rpmbuild -bs --define "_sourcedir $PWD" --define "_srcrpmdir $PWD" \
-            packaging/rpm/waylandshot.spec
-          copr-cli build --nowait "$COPR_PROJECT" waylandshot-*.src.rpm
-
-      - name: Skipped
-        if: env.COPR_CONFIG == ''
-        run: echo "::notice::COPR_CONFIG is not set; no COPR build was started"
 
   obs:
     name: openSUSE Build Service
