@@ -16,7 +16,7 @@ pub use task::*;
 pub use uploaders::UploadersConfig;
 
 pub const APP_NAME: &str = "WaylandShot";
-pub const APP_ID: &str = "dev.waylandshot.WaylandShot";
+pub const APP_ID: &str = "io.github.vanlueckn.WaylandShot";
 
 /// Directory holding all configuration files. Can be overridden with `WAYLANDSHOT_CONFIG_DIR`
 /// (useful for portable setups and tests).

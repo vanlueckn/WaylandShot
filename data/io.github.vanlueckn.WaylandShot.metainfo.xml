@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.vanlueckn.WaylandShot</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>WaylandShot</name>
+  <summary>Capture, annotate, record and upload screenshots</summary>
+  <developer id="io.github.vanlueckn">
+    <name>WaylandShot contributors</name>
+  </developer>
+  <description>
+    <p>
+      WaylandShot is a ShareX-style screenshot, screen recording and upload tool for Wayland
+      desktops such as Hyprland, Sway, niri, KDE Plasma and GNOME.
+    </p>
+    <p>Features:</p>
+    <ul>
+      <li>Region, window, monitor, fullscreen and scrolling capture</li>
+      <li>Screen recording as video or GIF</li>
+      <li>Image editor with arrows, text, step numbers, blur and more</li>
+      <li>Upload to dozens of image, text, file, storage and cloud services, or your own ShareX custom uploaders</li>
+      <li>Workflows with after-capture and after-upload tasks, bound to global shortcuts</li>
+      <li>Tools: color picker, ruler, OCR, QR codes, image combiner and splitter, hash checker</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.vanlueckn.WaylandShot.desktop</launchable>
+  <url type="homepage">https://github.com/vanlueckn/WaylandShot</url>
+  <url type="bugtracker">https://github.com/vanlueckn/WaylandShot/issues</url>
+  <url type="vcs-browser">https://github.com/vanlueckn/WaylandShot</url>
+  <categories>
+    <category>Graphics</category>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>screenshot</keyword>
+    <keyword>screen recording</keyword>
+    <keyword>upload</keyword>
+    <keyword>sharex</keyword>
+    <keyword>wayland</keyword>
+  </keywords>
+  <provides>
+    <binary>waylandshot</binary>
+  </provides>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-03" />
+  </releases>
+</component>
