@@ -589,6 +589,19 @@ pub fn open_indexer(app: &adw::Application, folder: Option<PathBuf>) {
         bar.append(b);
     }
     view.add_bottom_bar(&bar);
+    // Saving, copying or uploading needs an index first.
+    let set_output_actions = {
+        let (save, copy, upload) = (save.downgrade(), copy.downgrade(), upload.downgrade());
+        move |has: bool| {
+            for b in [&save, &copy, &upload] {
+                if let Some(b) = b.upgrade() {
+                    b.set_sensitive(has);
+                }
+            }
+        }
+    };
+    set_output_actions(false);
+    buffer.connect_changed(move |b| set_output_actions(b.char_count() > 0));
 
     let ui = Rc::new(Ui {
         win: win.downgrade(),

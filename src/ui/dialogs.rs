@@ -239,8 +239,11 @@ pub fn after_upload_window(app: &App, r: &UploadResult, file: Option<&Path>) {
         copy.add_css_class("flat");
         copy.set_tooltip_text(Some("Copy"));
         let v = value.clone();
-        copy.connect_clicked(move |_| crate::clipboard::set_text(&v));
-        let open = gtk::Button::from_icon_name("external-link-symbolic");
+        copy.connect_clicked(move |b| {
+            crate::clipboard::set_text(&v);
+            copied_feedback(b);
+        });
+        let open = gtk::Button::from_icon_name("adw-external-link-symbolic");
         open.set_valign(gtk::Align::Center);
         open.add_css_class("flat");
         open.set_tooltip_text(Some("Open"));
@@ -270,6 +273,19 @@ pub fn after_upload_window(app: &App, r: &UploadResult, file: Option<&Path>) {
     }
     view.set_content(Some(&page));
     win.present();
+}
+
+/// Briefly turn a copy button into a check mark, so the click visibly did something.
+pub fn copied_feedback(b: &gtk::Button) {
+    b.set_icon_name("object-select-symbolic");
+    b.set_tooltip_text(Some("Copied"));
+    let w = b.downgrade();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+        if let Some(b) = w.upgrade() {
+            b.set_icon_name("edit-copy-symbolic");
+            b.set_tooltip_text(Some("Copy"));
+        }
+    });
 }
 
 fn qr_image(text: &str) -> anyhow::Result<RgbaImage> {
@@ -366,43 +382,79 @@ pub async fn open_folder_dialog(_app: &App, title: &str) -> Option<PathBuf> {
 }
 
 /// Ask for text (single line or multi-line).
-pub async fn text_input(app: &App, title: &str, initial: &str, multiline: bool) -> Option<String> {
-    let (win, view, header) = tool_window(&app.gtk, title, 520, if multiline { 420 } else { 140 });
+/// Ask for a text (`multiline`) or a single line. `action` labels the confirm button and
+/// `field` names the single-line field. Returns `None` when the window is closed.
+pub async fn text_input(
+    app: &App,
+    title: &str,
+    action: &str,
+    field: &str,
+    initial: &str,
+    multiline: bool,
+) -> Option<String> {
+    let (win, view, header) = tool_window(&app.gtk, title, 520, if multiline { 420 } else { 120 });
     let (tx, rx) = async_channel::bounded::<Option<String>>(1);
-    let ok = gtk::Button::with_label(if multiline { "Upload" } else { "OK" });
+    let ok = gtk::Button::with_label(action);
     ok.add_css_class("suggested-action");
+    ok.set_sensitive(!initial.trim().is_empty());
     header.pack_end(&ok);
 
     let get_text: Rc<dyn Fn() -> String> = if multiline {
         let tv = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .monospace(true)
-            .top_margin(8)
-            .left_margin(8)
-            .right_margin(8)
+            .top_margin(12)
+            .bottom_margin(12)
+            .left_margin(12)
+            .right_margin(12)
             .build();
         tv.buffer().set_text(initial);
+        let okc = ok.downgrade();
+        tv.buffer().connect_changed(move |b| {
+            if let Some(ok) = okc.upgrade() {
+                ok.set_sensitive(b.char_count() > 0);
+            }
+        });
         let sc = gtk::ScrolledWindow::builder()
             .child(&tv)
             .vexpand(true)
             .build();
         view.set_content(Some(&sc));
+        tv.grab_focus();
         Rc::new(move || {
             let b = tv.buffer();
             b.text(&b.start_iter(), &b.end_iter(), false).to_string()
         })
     } else {
-        let entry = gtk::Entry::builder()
-            .text(initial)
-            .activates_default(true)
+        let entry = adw::EntryRow::builder().title(field).text(initial).build();
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .valign(gtk::Align::Start)
+            .build();
+        list.add_css_class("boxed-list");
+        list.append(&entry);
+        let clamp = adw::Clamp::builder()
+            .maximum_size(600)
             .margin_start(12)
             .margin_end(12)
             .margin_top(12)
             .margin_bottom(12)
+            .child(&list)
             .build();
-        view.set_content(Some(&entry));
+        view.set_content(Some(&clamp));
+        let okc = ok.downgrade();
+        entry.connect_changed(move |e| {
+            if let Some(ok) = okc.upgrade() {
+                ok.set_sensitive(!e.text().trim().is_empty());
+            }
+        });
         let okc = ok.clone();
-        entry.connect_activate(move |_| okc.emit_clicked());
+        entry.connect_entry_activated(move |_| {
+            if okc.is_sensitive() {
+                okc.emit_clicked();
+            }
+        });
+        entry.grab_focus();
         Rc::new(move || entry.text().to_string())
     };
     {
@@ -607,6 +659,7 @@ pub fn category_icon(c: Category) -> &'static str {
         Category::Image => "image-x-generic-symbolic",
         Category::Text => "text-x-generic-symbolic",
         Category::File => "folder-documents-symbolic",
-        Category::UrlShortener | Category::UrlSharing => "web-browser-symbolic",
+        Category::UrlShortener => "insert-link-symbolic",
+        Category::UrlSharing => "mail-forward-symbolic",
     }
 }

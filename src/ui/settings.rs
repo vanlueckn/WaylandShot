@@ -731,7 +731,7 @@ pub fn task_pages(
     up.add(&g);
 
     // Tasks & destinations
-    let tasks = page("Tasks", "emblem-ok-symbolic");
+    let tasks = page("Tasks", "object-select-symbolic");
     let g = group("Destinations", "");
     for c in Category::ALL {
         g.add(&destination_row(s, *c));

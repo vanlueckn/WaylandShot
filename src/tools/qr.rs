@@ -113,6 +113,8 @@ struct Ui {
     buffer: gtk::TextBuffer,
     picture: gtk::Picture,
     status: gtk::Label,
+    /// Save / copy; only useful while a code is shown.
+    enc_buttons: gtk::Box,
     results: gtk::ListBox,
     current: RefCell<Option<(RgbaImage, gdk::Texture)>>,
     /// Bumped per decode request; results of older ones are dropped.
@@ -125,11 +127,18 @@ impl Ui {
     }
 
     fn reencode(&self) {
+        self.reencode_inner();
+        self.enc_buttons
+            .set_sensitive(self.current.borrow().is_some());
+    }
+
+    fn reencode_inner(&self) {
         let (s, e) = self.buffer.bounds();
         let text = self.buffer.text(&s, &e, false).to_string();
         if text.is_empty() {
             self.picture.set_paintable(None::<&gdk::Paintable>);
-            self.status.set_text("Type text to generate a QR code");
+            self.status
+                .set_text("Type text or a link above to create a QR code");
             *self.current.borrow_mut() = None;
             return;
         }
@@ -417,7 +426,7 @@ pub fn open_qr_window(app: &adw::Application, text: Option<String>) {
     enc.append(&picture);
     enc.append(&status);
     enc.append(&enc_btns);
-    stack.add_titled_with_icon(&enc, Some("encode"), "Encode", "edit-symbolic");
+    stack.add_titled_with_icon(&enc, Some("encode"), "Encode", "document-edit-symbolic");
 
     // Decode page.
     let screen_btn = icon_button("view-fullscreen-symbolic", "From screen");
@@ -455,6 +464,7 @@ pub fn open_qr_window(app: &adw::Application, text: Option<String>) {
         buffer: buffer.clone(),
         picture,
         status,
+        enc_buttons: enc_btns.clone(),
         results,
         current: RefCell::new(None),
         generation: Cell::new(0),

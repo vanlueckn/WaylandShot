@@ -555,7 +555,7 @@ pub async fn run(job: Job, settings: TaskSettings, args: Vec<String>) {
                 _ => String::new(),
             };
             let text = if args.is_empty() {
-                dialogs::text_input(&a, "Upload text", &initial, true).await
+                dialogs::text_input(&a, "Upload Text", "Upload", "", &initial, true).await
             } else {
                 Some(args.join(" "))
             };
@@ -570,13 +570,13 @@ pub async fn run(job: Job, settings: TaskSettings, args: Vec<String>) {
                 }
                 _ => String::new(),
             };
-            let title = if job == Job::UploadUrl {
-                "Upload from URL"
+            let (title, action) = if job == Job::UploadUrl {
+                ("Upload from URL", "Upload")
             } else {
-                "Shorten URL"
+                ("Shorten URL", "Shorten")
             };
             let url = if args.is_empty() {
-                dialogs::text_input(&a, title, &initial, false).await
+                dialogs::text_input(&a, title, action, "URL", &initial, false).await
             } else {
                 Some(args.join(" "))
             };

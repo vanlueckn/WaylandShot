@@ -21,6 +21,8 @@ struct State {
     images: bool,
     container: glib::WeakRef<gtk::Box>,
     search: glib::WeakRef<gtk::SearchEntry>,
+    title: glib::WeakRef<adw::WindowTitle>,
+    clear_button: glib::WeakRef<gtk::Button>,
     /// All history items, newest first (`None` until the first load finished). Searching and
     /// paging filter this in memory instead of re-reading the file.
     items: RefCell<Option<Vec<HistoryItem>>>,
@@ -106,22 +108,47 @@ impl State {
         }
         let q = search.text().to_string();
         let images = self.images;
-        let items: Vec<HistoryItem> = match self.items.borrow().as_ref() {
-            Some(all) => all
-                .iter()
-                .filter(|i| (!images || i.is_image()) && matches(i, &q))
-                .cloned()
-                .collect(),
+        let (items, all_count): (Vec<HistoryItem>, usize) = match self.items.borrow().as_ref() {
+            Some(all) => (
+                all.iter()
+                    .filter(|i| (!images || i.is_image()) && matches(i, &q))
+                    .cloned()
+                    .collect(),
+                all.iter().filter(|i| !images || i.is_image()).count(),
+            ),
             // Still loading.
             None => return,
         };
+        if let Some(t) = self.title.upgrade() {
+            t.set_subtitle(&match (all_count, q.trim().is_empty()) {
+                (0, _) => String::new(),
+                (1, true) => "1 entry".into(),
+                (n, true) => format!("{n} entries"),
+                (n, false) => format!("{} of {n} entries", items.len()),
+            });
+        }
+        if let Some(b) = self.clear_button.upgrade() {
+            // Clearing always removes the whole history, not only the image entries.
+            b.set_sensitive(self.items.borrow().as_ref().is_some_and(|i| !i.is_empty()));
+        }
         if items.is_empty() {
-            container.append(
-                &adw::StatusPage::builder()
+            let page = if all_count > 0 {
+                adw::StatusPage::builder()
+                    .icon_name("edit-find-symbolic")
+                    .title("No results")
+                    .description("Nothing matches the search.")
+            } else if images {
+                adw::StatusPage::builder()
+                    .icon_name("image-x-generic-symbolic")
+                    .title("No images yet")
+                    .description("Screenshots and uploaded images appear here.")
+            } else {
+                adw::StatusPage::builder()
                     .icon_name("document-open-recent-symbolic")
-                    .title("No history")
-                    .build(),
-            );
+                    .title("No history yet")
+                    .description("Captures, uploads and shortened links appear here.")
+            };
+            container.append(&page.vexpand(true).build());
             return;
         }
         let total = items.len();
@@ -472,13 +499,37 @@ pub fn open(a: &App, images: bool) {
         960,
         640,
     );
+    let title = adw::WindowTitle::new(if images { "Image history" } else { "History" }, "");
+    header.set_title_widget(Some(&title));
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search file name, URL, host, window…")
         .hexpand(true)
         .build();
-    header.set_title_widget(Some(&search));
+    let search_bar = gtk::SearchBar::builder()
+        .child(
+            &adw::Clamp::builder()
+                .maximum_size(560)
+                .child(&search)
+                .build(),
+        )
+        .search_mode_enabled(true)
+        .build();
+    search_bar.connect_entry(&search);
+    search_bar.set_key_capture_widget(Some(&win));
+    view.add_top_bar(&search_bar);
+    let search_toggle = gtk::ToggleButton::builder()
+        .icon_name("edit-find-symbolic")
+        .tooltip_text("Search")
+        .active(true)
+        .build();
+    search_toggle
+        .bind_property("active", &search_bar, "search-mode-enabled")
+        .bidirectional()
+        .build();
+    header.pack_start(&search_toggle);
     let clear = gtk::Button::from_icon_name("user-trash-symbolic");
     clear.set_tooltip_text(Some("Clear history"));
+    clear.set_sensitive(false);
     header.pack_end(&clear);
 
     let container = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -492,6 +543,8 @@ pub fn open(a: &App, images: bool) {
         images,
         container: container.downgrade(),
         search: search.downgrade(),
+        title: title.downgrade(),
+        clear_button: clear.downgrade(),
         items: RefCell::new(None),
         shown: Cell::new(PAGE),
         load_gen: Cell::new(0),

@@ -1877,6 +1877,8 @@ mod ui {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .hexpand(false)
             .build();
+        // min-content-width alone does not stop the preview from squeezing this column.
+        right.set_size_request(290, -1);
         left.set_hexpand(false);
 
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -2188,8 +2190,9 @@ mod ui {
         if effects.is_empty() {
             ui.list.set_placeholder(Some(
                 &gtk::Label::builder()
-                    .label("No effects.\nUse + to add one.")
+                    .label("No effects yet.\nAdd one with +.")
                     .css_classes(["dim-label"])
+                    .justify(gtk::Justification::Center)
                     .margin_top(20)
                     .build(),
             ));
@@ -2241,6 +2244,7 @@ mod ui {
                 &gtk::Label::builder()
                     .label("Select an effect to edit its properties.")
                     .css_classes(["dim-label"])
+                    .xalign(0.0)
                     .wrap(true)
                     .build(),
             );

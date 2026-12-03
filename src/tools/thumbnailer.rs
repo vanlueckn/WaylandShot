@@ -155,13 +155,32 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
         .wrap(true)
         .css_classes(["dim-label"])
         .build();
-    let progress = gtk::ProgressBar::new();
+    let progress = gtk::ProgressBar::builder().visible(false).build();
+    let run = gtk::Button::builder()
+        .label("Create Thumbnails")
+        .css_classes(["suggested-action"])
+        .sensitive(false)
+        .build();
 
     let rebuild: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     *rebuild.borrow_mut() = Some(Box::new({
         let (list, files, rebuild) = (list.clone(), files.clone(), Rc::downgrade(&rebuild));
+        let run = run.downgrade();
         move || {
             list.remove_all();
+            // remove_all() also drops the placeholder.
+            list.set_placeholder(Some(
+                &gtk::Label::builder()
+                    .label("No images added")
+                    .css_classes(["dim-label"])
+                    .margin_top(12)
+                    .margin_bottom(12)
+                    .build(),
+            ));
+            // Nothing to do without images.
+            if let Some(r) = run.upgrade() {
+                r.set_sensitive(!files.borrow().is_empty());
+            }
             for (i, f) in files.borrow().iter().enumerate() {
                 let row = adw::ActionRow::builder()
                     .title(glib::markup_escape_text(
@@ -192,14 +211,6 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
             }
         }
     }));
-    list.set_placeholder(Some(
-        &gtk::Label::builder()
-            .label("No images. Use + to add some.")
-            .css_classes(["dim-label"])
-            .margin_top(12)
-            .margin_bottom(12)
-            .build(),
-    ));
     let refresh = {
         let rebuild = rebuild.clone();
         move || {
@@ -258,20 +269,21 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
     let add = gtk::Button::builder()
         .icon_name("list-add-symbolic")
         .tooltip_text("Add images")
+        .css_classes(["flat"])
         .build();
-    let run = gtk::Button::builder()
-        .label("Create thumbnails")
-        .css_classes(["suggested-action"])
-        .build();
-    header.pack_start(&add);
     header.pack_end(&run);
+    let images_group = adw::PreferencesGroup::builder()
+        .title("Images")
+        .header_suffix(&add)
+        .build();
+    images_group.add(&list);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.set_margin_start(12);
     content.set_margin_end(12);
     content.set_margin_top(12);
     content.set_margin_bottom(12);
-    content.append(&list);
+    content.append(&images_group);
     content.append(&opts_group);
     content.append(&progress);
     content.append(&status);
@@ -350,6 +362,8 @@ pub fn open_thumbnailer(app: &impl IsA<gtk::Application>, files: Vec<PathBuf>) {
                 return;
             }
             btn.set_sensitive(false);
+            progress.set_fraction(0.0);
+            progress.set_visible(true);
             let (tx, rx) = async_channel::unbounded::<(usize, Result<PathBuf, String>)>();
             let total = list.len();
             std::thread::spawn(move || {

@@ -452,6 +452,10 @@ fn draw(cr: &cairo::Context, s: &State, m: Rect, bg: Option<&(cairo::ImageSurfac
     if !on_this {
         return;
     }
+    // Key legend, until the user starts dragging.
+    if s.selection_rect().is_none() {
+        label(cr, key_legend(s.opts.mode), w / 2.0, h - 48.0, true);
+    }
 
     if s.opts.crosshair {
         cr.set_line_width(1.0);
@@ -593,6 +597,16 @@ fn draw_magnifier(
         );
         cr.rectangle(mx + size - 18.0, my + size + 10.0, 16.0, 16.0);
         cr.fill().ok();
+    }
+}
+
+fn key_legend(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Region => "Drag to select  ·  Click a window  ·  Esc cancel",
+        Mode::RegionLight => "Drag to select  ·  Esc cancel",
+        Mode::Window => "Click a window  ·  Esc cancel",
+        Mode::Monitor => "Click a monitor  ·  Esc cancel",
+        Mode::ColorPick => "Click to pick the color  ·  Esc cancel",
     }
 }
 

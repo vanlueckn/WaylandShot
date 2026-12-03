@@ -786,7 +786,11 @@ fn shell(
     input.add_suffix(&browse);
     let group = adw::PreferencesGroup::new();
     group.add(&input);
-    let progress = gtk::ProgressBar::builder().show_text(true).build();
+    // Only shown once a job runs; idle "0 %" bars read as stuck work.
+    let progress = gtk::ProgressBar::builder()
+        .show_text(true)
+        .visible(false)
+        .build();
     let status = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
@@ -796,11 +800,17 @@ fn shell(
     let start = gtk::Button::builder()
         .label(start_label)
         .css_classes(["suggested-action"])
+        .sensitive(false)
         .build();
     let cancel = gtk::Button::builder()
         .label("Cancel")
-        .sensitive(false)
+        .visible(false)
         .build();
+    input.connect_changed(glib::clone!(
+        #[weak]
+        start,
+        move |e| start.set_sensitive(!e.text().trim().is_empty())
+    ));
     let header = adw::HeaderBar::new();
     header.pack_end(&start);
     header.pack_start(&cancel);
@@ -924,8 +934,9 @@ fn run_job(
     *sh.job.borrow_mut() = Some(cancel.clone());
     let (tx, rx) = async_channel::unbounded::<Msg>();
     sh.start.set_sensitive(false);
-    sh.cancel.set_sensitive(true);
+    sh.cancel.set_visible(true);
     sh.progress.set_fraction(0.0);
+    sh.progress.set_visible(true);
     sh.status.set_text("Working…");
     let c2 = cancel.clone();
     let handler = sh
@@ -968,7 +979,7 @@ fn run_job(
             sh.job.borrow_mut().take();
         }
         cancel_btn.disconnect(handler);
-        cancel_btn.set_sensitive(false);
+        cancel_btn.set_visible(false);
         start.set_sensitive(true);
     });
 }

@@ -18,7 +18,8 @@ const CSS: &str = r#"
 .task-card picture { border-radius: 6px; }
 .task-status-error { color: @error_color; }
 .task-status-done { color: @success_color; }
-.sidebar-menu button { padding: 8px 12px; }
+.sidebar-menu button { padding: 8px 12px; font-weight: normal; }
+.sidebar-menu separator { margin: 6px 12px; }
 .thumb-frame { background: alpha(@window_fg_color, 0.05); border-radius: 8px; }
 "#;
 
