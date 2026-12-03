@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -58,6 +59,7 @@ pub fn append(item: &HistoryItem) {
     match std::fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .open(&p)
     {
         Ok(mut f) => {
@@ -89,7 +91,10 @@ pub fn rewrite(items_newest_first: &[HistoryItem]) {
             out.push('\n');
         }
     }
-    let _ = std::fs::write(path(), out);
+    // Atomic, so a crash mid-write never loses the whole history.
+    if let Err(e) = crate::config::write_private_atomic(&path(), out.as_bytes()) {
+        log::error!("Failed to rewrite history: {e:#}");
+    }
 }
 
 pub fn remove(ids: &[String]) {

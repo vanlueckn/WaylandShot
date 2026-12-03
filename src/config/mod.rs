@@ -59,19 +59,35 @@ pub fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
 
 /// Atomically write JSON (write to temp file, then rename).
 pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let text = serde_json::to_string_pretty(value)?;
+    write_private_atomic(path, text.as_bytes())
+}
+
+/// Atomically replace `path` with `data`: written to `<path>.tmp` with mode 0600 from the
+/// start (uploader configs contain secrets; everything is kept user-only), synced, renamed.
+pub fn write_private_atomic(path: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    let text = serde_json::to_string_pretty(value)?;
-    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // Uploader configs contain secrets; keep everything user-only.
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, path)?;
+    let mut tmp_name = path.as_os_str().to_owned();
+    tmp_name.push(".tmp");
+    let tmp = PathBuf::from(tmp_name);
+    let write = || -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        // A stale temp file from a crash keeps its old mode: tighten it as well.
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        f.write_all(data)?;
+        f.sync_all()
+    };
+    write().with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
     Ok(())
 }
 
@@ -137,4 +153,32 @@ pub fn app_icon_name() -> &'static str {
         }
     });
     *NAME
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_atomic_write_is_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ws-cfg-test-{}", std::process::id()));
+        let p = dir.join("x.json");
+        // A stale world-readable temp file must not leak its mode into the result.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x.json.tmp"), "old").unwrap();
+        std::fs::set_permissions(
+            dir.join("x.json.tmp"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        save_json(&p, &vec![1, 2]).unwrap();
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+        let back: Vec<i32> = load_json(&p);
+        let tmp_left = dir.join("x.json.tmp").exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(back, vec![1, 2]);
+        assert!(!tmp_left);
+    }
 }

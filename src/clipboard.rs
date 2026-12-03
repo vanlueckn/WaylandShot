@@ -31,7 +31,7 @@ pub fn set_image(img: &RgbaImage) {
 /// Copy a file (as `text/uri-list` + GNOME copied-files + plain path), so file managers and
 /// chat apps paste the file itself.
 pub fn set_file(path: &Path) {
-    let uri = format!("file://{}", path.display());
+    let uri = crate::notify::file_uri(path);
     let Some(c) = clipboard() else {
         wl_copy(format!("{uri}\r\n").as_bytes(), "text/uri-list");
         return;
@@ -58,9 +58,15 @@ fn wl_copy(data: &[u8], mime: &str) {
         .spawn()
     {
         Ok(mut child) => {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(data);
-            }
+            let data = data.to_vec();
+            // Feed and reap it off the main thread (wl-copy forks to serve the selection
+            // and its first process exits once stdin is closed).
+            std::thread::spawn(move || {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(&data);
+                }
+                let _ = child.wait();
+            });
         }
         Err(e) => log::error!("wl-copy failed: {e}"),
     }
