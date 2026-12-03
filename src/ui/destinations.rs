@@ -143,13 +143,13 @@ fn service_group(win: &adw::PreferencesDialog, service: &dyn Service) -> adw::Ex
                     row.set_sensitive(false);
                     crate::task::glib_spawn(async move {
                         let uploaders = app().config.borrow().uploaders.clone();
-                        let (res, uploaders) = crate::task::blocking(move || {
-                            let mut u = uploaders;
+                        let (res, changes) = crate::task::blocking(move || {
+                            let mut u = uploaders.clone();
                             let r = upload::with_service(&id, &mut u, |s, cfg| s.action(cfg, key));
-                            (r, u)
+                            (r, u.changes_since(&uploaders))
                         })
                         .await;
-                        app().merge_uploader_settings(uploaders);
+                        app().merge_uploader_settings(changes);
                         row.set_sensitive(true);
                         if let Some(w) = w.upgrade() {
                             match res {
@@ -201,13 +201,13 @@ fn service_group(win: &adw::PreferencesDialog, service: &dyn Service) -> adw::Ex
             row.set_sensitive(false);
             crate::task::glib_spawn(async move {
                 let uploaders = app().config.borrow().uploaders.clone();
-                let (res, uploaders) = crate::task::blocking(move || {
-                    let mut u = uploaders;
+                let (res, changes) = crate::task::blocking(move || {
+                    let mut u = uploaders.clone();
                     let r = test_service(&id, &cats, &mut u);
-                    (r, u)
+                    (r, u.changes_since(&uploaders))
                 })
                 .await;
-                app().merge_uploader_settings(uploaders);
+                app().merge_uploader_settings(changes);
                 row.set_sensitive(true);
                 if let Some(w) = w.upgrade() {
                     match res {

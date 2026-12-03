@@ -107,16 +107,14 @@ impl App {
         }
     }
 
-    /// Merge uploader settings changed by a worker (e.g. refreshed OAuth tokens).
-    pub fn merge_uploader_settings(&self, updated: UploadersConfig) {
-        let mut cfg = self.config.borrow_mut();
-        let mut changed = false;
-        for (k, v) in updated.services {
-            if cfg.uploaders.services.get(&k) != Some(&v) {
-                cfg.uploaders.services.insert(k, v);
-                changed = true;
-            }
+    /// Merge uploader settings changed by a worker (e.g. refreshed OAuth tokens). Only the keys
+    /// the worker actually changed are written, so edits made meanwhile are kept.
+    pub fn merge_uploader_settings(&self, changes: crate::config::uploaders::ServiceChanges) {
+        if changes.is_empty() {
+            return;
         }
+        let mut cfg = self.config.borrow_mut();
+        let changed = UploadersConfig::apply_changes(&mut cfg.uploaders, changes);
         if changed && let Err(e) = cfg.save_uploaders() {
             log::error!("Saving uploader settings failed: {e}");
         }

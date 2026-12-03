@@ -165,7 +165,7 @@ pub(crate) fn oauth_action(cfg: &mut Value, action: &str, ep: &OAuthEndpoints) -
 
 /// Send and return (status code, body text) without failing on error statuses.
 pub(crate) fn send_raw(rb: RequestBuilder) -> Result<(u16, String, reqwest::header::HeaderMap)> {
-    let resp = rb.send().context("request failed")?;
+    let resp = crate::upload::http::send(rb)?;
     let status = resp.status().as_u16();
     let headers = resp.headers().clone();
     Ok((status, resp.text().unwrap_or_default(), headers))

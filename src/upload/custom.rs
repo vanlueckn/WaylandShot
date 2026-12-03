@@ -65,7 +65,9 @@ impl Default for CustomUploaderItem {
             headers: IndexMap::new(),
             body: "MultipartFormData".into(),
             arguments: IndexMap::new(),
-            file_form_name: "file".into(),
+            // ShareX default: empty. A missing FileFormName in a .sxcu means "no file part"
+            // (text uploaders / shorteners); new uploaders get "file" via `new_default()`.
+            file_form_name: String::new(),
             data: String::new(),
             regex_list: Vec::new(),
             url: String::new(),
@@ -96,6 +98,17 @@ pub const DESTINATION_FLAGS: &[(&str, Category)] = &[
 ];
 
 impl CustomUploaderItem {
+    /// A new uploader created in the UI: multipart upload with the file in the `file` field.
+    // Remove the allow once the "New uploader" button in ui/destinations.rs calls this.
+    #[allow(dead_code)]
+    pub fn new_default(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            file_form_name: "file".into(),
+            ..Default::default()
+        }
+    }
+
     pub fn from_json(text: &str) -> Result<Self> {
         let text = text.trim_start_matches('\u{feff}');
         let mut item: CustomUploaderItem =
@@ -829,7 +842,7 @@ impl CustomUploaderItem {
         }
         rb = rb.headers(headers);
 
-        let resp = rb.send().context("request failed")?;
+        let resp = http::send(rb)?;
         let info = ResponseInfo {
             status: resp.status().as_u16(),
             url: resp.url().to_string(),
@@ -1039,5 +1052,28 @@ mod tests {
         );
         let back = CustomUploaderItem::from_json(&item.to_json()).unwrap();
         assert_eq!(item, back);
+    }
+
+    #[test]
+    fn file_form_name_defaults_to_empty() {
+        // Text uploader without FileFormName: the text goes into the arguments only.
+        let sxcu = r#"{"Name":"paste","DestinationType":"TextUploader","RequestURL":"https://p/api",
+          "Body":"MultipartFormData","Arguments":{"content":"{input}"}}"#;
+        let item = CustomUploaderItem::from_json(sxcu).unwrap();
+        assert_eq!(item.file_form_name, "");
+        assert!(!item.to_json().contains("FileFormName"));
+
+        // Legacy GET shortener: arguments become query parameters, no multipart body.
+        let legacy = r#"{"Name":"short","DestinationType":"URLShortener","RequestType":"GET",
+          "RequestURL":"https://s/api","Arguments":{"url":"$input$"},"URL":"$response$"}"#;
+        let item = CustomUploaderItem::from_json(legacy).unwrap();
+        assert_eq!(item.request_method, "GET");
+        assert_eq!(item.body, "None");
+        assert!(item.arguments.is_empty());
+        assert_eq!(item.parameters["url"], "{input}");
+
+        let new = CustomUploaderItem::new_default("New");
+        assert_eq!(new.name, "New");
+        assert_eq!(new.file_form_name, "file");
     }
 }

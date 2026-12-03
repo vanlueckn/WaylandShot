@@ -7,13 +7,29 @@ use serde_json::{Value, json};
 
 const CATS: &[Category] = &[Category::UrlShortener];
 
-fn shortened(url: &str, short: String) -> UploadResult {
-    UploadResult {
+/// Build the result; the short link must be a non-empty http(s) URL, otherwise the response
+/// (`body`, truncated) is reported as an error.
+fn shortened(service: &str, url: &str, short: Option<String>, body: &str) -> Result<UploadResult> {
+    let short = short.unwrap_or_default().trim().to_string();
+    if !is_http_url(&short) {
+        bail!(
+            "{service}: unexpected response: {}",
+            http::truncate(body.trim(), 300)
+        );
+    }
+    Ok(UploadResult {
         url: url.to_string(),
-        shortened_url: short.trim().to_string(),
+        shortened_url: short,
+        response: body.to_string(),
         is_url_expected: true,
         ..Default::default()
-    }
+    })
+}
+
+fn is_http_url(s: &str) -> bool {
+    !s.contains(char::is_whitespace)
+        && url::Url::parse(s)
+            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
 }
 
 /// is.gd and v.gd share the same API.
@@ -47,7 +63,7 @@ impl Service for Gd {
         if text.starts_with("Error") {
             bail!("{text}");
         }
-        Ok(shortened(url, text))
+        shortened(self.name(), url, Some(text.clone()), &text)
     }
 }
 
@@ -88,7 +104,7 @@ impl Service for Bitly {
                 .bearer_auth(cfg.str("access_token"))
                 .json(&json!({ "long_url": url, "domain": domain })),
         )?;
-        Ok(shortened(url, json_str(&v, "link").unwrap_or_default()))
+        shortened(self.name(), url, json_str(&v, "link"), &v.to_string())
     }
 }
 
@@ -122,7 +138,7 @@ impl Service for TinyUrl {
                     .get("https://tinyurl.com/api-create.php")
                     .query(&[("url", url)]),
             )?;
-            return Ok(shortened(url, text));
+            return shortened(self.name(), url, Some(text.clone()), &text);
         }
         let v = http::send_json(
             http::client()
@@ -130,10 +146,12 @@ impl Service for TinyUrl {
                 .bearer_auth(token)
                 .json(&json!({ "url": url })),
         )?;
-        Ok(shortened(
+        shortened(
+            self.name(),
             url,
-            json_str(&v, "data.tiny_url").unwrap_or_default(),
-        ))
+            json_str(&v, "data.tiny_url"),
+            &v.to_string(),
+        )
     }
 }
 
@@ -177,8 +195,9 @@ impl Service for Yourls {
             q.push(("username", cfg.str("username")));
             q.push(("password", cfg.str("password")));
         }
-        let text = http::send_text(http::client().get(cfg.str("api_url")).query(&q))?;
-        Ok(shortened(url, text))
+        // POST (supported by the YOURLS API) keeps the credentials out of the URL.
+        let text = http::send_text(http::client().post(cfg.str("api_url")).form(&q))?;
+        shortened(self.name(), url, Some(text.clone()), &text)
     }
 }
 
@@ -219,7 +238,7 @@ impl Service for Polr {
             ("is_secret", cfg.bool("is_secret").to_string()),
             ("response_type", "plain_text".into()),
         ]))?;
-        Ok(shortened(url, text))
+        shortened(self.name(), url, Some(text.clone()), &text)
     }
 }
 
@@ -271,7 +290,7 @@ impl Service for Kutt {
                 .header("X-API-KEY", cfg.str("api_key"))
                 .json(&body),
         )?;
-        Ok(shortened(url, json_str(&v, "link").unwrap_or_default()))
+        shortened(self.name(), url, json_str(&v, "link"), &v.to_string())
     }
 }
 
@@ -316,7 +335,7 @@ impl Service for ZeroWidth {
             }
             json_str(&v, "short").map(|s| format!("https://{host}/{s}"))
         });
-        Ok(shortened(url, short.unwrap_or_default()))
+        shortened(self.name(), url, short, &v.to_string())
     }
 }
 
@@ -339,4 +358,26 @@ pub fn services() -> Vec<Box<dyn Service>> {
         Box::new(Kutt),
         Box::new(ZeroWidth),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_link_must_be_http_url() {
+        let r = shortened("X", "https://long", Some(" https://s.io/a\n".into()), "b").unwrap();
+        assert_eq!(r.shortened_url, "https://s.io/a");
+        assert_eq!(r.url, "https://long");
+        for bad in [None, Some(String::new()), Some("<html>login</html>".into())] {
+            assert!(shortened("X", "https://long", bad, "body").is_err());
+        }
+        assert!(shortened("X", "u", Some("ftp://s.io/a".into()), "b").is_err());
+        assert!(shortened("X", "u", Some("https://s.io/a b".into()), "b").is_err());
+        let err = shortened("Polr", "u", Some("Invalid key".into()), &"x".repeat(1000))
+            .unwrap_err()
+            .to_string();
+        assert!(err.starts_with("Polr: unexpected response: xxx"), "{err}");
+        assert!(err.len() < 400, "{err}");
+    }
 }

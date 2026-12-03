@@ -73,10 +73,10 @@ impl Service for WebDav {
             let mut cur = String::new();
             for seg in target.dir.split('/') {
                 cur = super::join(&cur, seg);
-                let resp =
-                    auth(client.request(mkcol.clone(), format!("{}/", dav_url(&base, &cur))))
-                        .send()
-                        .context("WebDAV MKCOL failed")?;
+                let resp = http::send(auth(
+                    client.request(mkcol.clone(), format!("{}/", dav_url(&base, &cur))),
+                ))
+                .context("WebDAV MKCOL failed")?;
                 // 201 created, 405 already exists; some servers answer 301/409 for existing collections.
                 let s = resp.status().as_u16();
                 if !(resp.status().is_success() || matches!(s, 301 | 405)) {

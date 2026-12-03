@@ -5,6 +5,7 @@
 pub mod custom;
 pub mod http;
 pub mod oauth;
+pub mod prompt;
 pub mod services;
 
 #[cfg(test)]
