@@ -4,6 +4,7 @@
 use crate::capture::backend::has_program;
 use crate::capture::{Compositor, Rect};
 use crate::config::{RecorderBackend, RecordingSettings, TaskSettings};
+use crate::notify::{self, ClickAction};
 use anyhow::{Context, Result, bail};
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib};
@@ -248,8 +249,23 @@ impl Recording {
         if output.is_none() && !portal {
             rec.windows.push(border_window(app, rect));
         }
-        let (toolbar, time_label) = toolbar_window(app, rect);
-        rec.windows.push(toolbar);
+        let time_label = match toolbar_window(app, rect) {
+            Some((toolbar, label)) => {
+                rec.windows.push(toolbar);
+                Some(label)
+            }
+            None => {
+                // Every spot for the bar would end up in the video: leave it out.
+                notify::show(
+                    "Recording",
+                    "No room for the controls outside the recorded area. Stop the recording \
+                     with the tray icon, the recording hotkey or `waylandshot stop-recording`.",
+                    None,
+                    ClickAction::None,
+                );
+                None
+            }
+        };
         let started = rec.started;
         let max = rec.settings.recording.max_duration_secs;
         let timer = rec.timer.clone();
@@ -257,7 +273,9 @@ impl Recording {
             Duration::from_millis(500),
             move || {
                 let secs = started.elapsed().as_secs();
-                time_label.set_text(&format!("{:02}:{:02}", secs / 60, secs % 60));
+                if let Some(label) = &time_label {
+                    label.set_text(&format!("{:02}:{:02}", secs / 60, secs % 60));
+                }
                 if max > 0 && secs >= max as u64 {
                     // The source ends itself by returning Break: forget its id first so
                     // stop() does not remove it a second time.
@@ -492,46 +510,85 @@ fn monitor_for(rect: Rect) -> Option<Rect> {
     })
 }
 
-/// Small toolbar with elapsed time and Stop / Abort, placed above (or inside) the region.
-fn toolbar_window(app: &adw::Application, rect: Rect) -> (gtk::Window, gtk::Label) {
+/// All monitors in logical (layout) coordinates.
+fn gdk_monitors() -> Vec<(gdk::Monitor, Rect)> {
+    let Some(display) = gdk::Display::default() else {
+        return Vec::new();
+    };
+    let monitors = display.monitors();
+    (0..monitors.n_items())
+        .filter_map(|i| monitors.item(i).and_downcast::<gdk::Monitor>())
+        .map(|m| {
+            let g = m.geometry();
+            let r = Rect::new(g.x(), g.y(), g.width(), g.height());
+            (m, r)
+        })
+        .collect()
+}
+
+/// Preferred distance between the bar and the screen edges.
+const BAR_EDGE: i32 = 12;
+/// Distance between the bar and the recorded region.
+const BAR_GAP: i32 = 6;
+
+/// Where to put the recording bar (`size` = its width and height) so that it stays out of
+/// `rect`: index into `monitors` and the bar's top-left corner in layout coordinates.
+///
+/// Tries above, below, right of and left of the region on its own monitor, then any other
+/// monitor the region does not touch. `None` when every spot would be recorded.
+fn toolbar_position(rect: Rect, monitors: &[Rect], size: (i32, i32)) -> Option<(usize, i32, i32)> {
+    let (w, h) = size;
+    // Keep `start..start+len` inside `lo..hi`, preferring a BAR_EDGE gap to both ends.
+    let clamp = |start: i32, len: i32, lo: i32, hi: i32| {
+        let (lo_pref, hi_pref) = (lo + BAR_EDGE, hi - BAR_EDGE - len);
+        if lo_pref <= hi_pref {
+            start.clamp(lo_pref, hi_pref)
+        } else {
+            start.clamp(lo, (hi - len).max(lo))
+        }
+    };
+    let fits = |mon: &Rect, x: i32, y: i32| {
+        let bar = Rect::new(x, y, w, h);
+        x >= mon.x
+            && y >= mon.y
+            && x + w <= mon.x + mon.w
+            && y + h <= mon.y + mon.h
+            && bar.intersect(&rect).is_none()
+    };
+    let home = monitors
+        .iter()
+        .position(|m| m.contains(rect.x as f64 + 1.0, rect.y as f64 + 1.0));
+    if let Some(i) = home {
+        let m = monitors[i];
+        let x = clamp(rect.x, w, m.x, m.x + m.w);
+        let y = clamp(rect.y, h, m.y, m.y + m.h);
+        let candidates = [
+            (x, rect.y - BAR_GAP - h),
+            (x, rect.y + rect.h + BAR_GAP),
+            (rect.x + rect.w + BAR_GAP, y),
+            (rect.x - BAR_GAP - w, y),
+        ];
+        if let Some(&(x, y)) = candidates.iter().find(|&&(x, y)| fits(&m, x, y)) {
+            return Some((i, x, y));
+        }
+    }
+    monitors.iter().enumerate().find_map(|(i, m)| {
+        if Some(i) == home || m.intersect(&rect).is_some() {
+            return None;
+        }
+        let x = m.x + (m.w - w) / 2;
+        let y = m.y + BAR_EDGE;
+        fits(m, x, y).then_some((i, x, y))
+    })
+}
+
+/// Small toolbar with elapsed time and Stop / Abort, placed outside the region so it does
+/// not end up in the video. `None` when there is no such place.
+fn toolbar_window(app: &adw::Application, rect: Rect) -> Option<(gtk::Window, gtk::Label)> {
     let win = gtk::Window::builder()
         .application(app)
         .decorated(false)
         .build();
-    if gtk4_layer_shell::is_supported() {
-        // Transparent window; the rounded bar inside carries the background.
-        win.add_css_class("ws-floating-toolbar");
-        win.init_layer_shell();
-        win.set_layer(Layer::Overlay);
-        win.set_namespace(Some("waylandshot-recording-toolbar"));
-        win.set_keyboard_mode(KeyboardMode::None);
-        win.set_anchor(Edge::Top, true);
-        win.set_anchor(Edge::Left, true);
-        let mon = monitor_for(rect).unwrap_or_default();
-        if let Some(m) = gdk_monitor_for(rect) {
-            win.set_monitor(Some(&m));
-        }
-        // Keep a gap to the screen edges (a full-screen region would otherwise put the bar
-        // flush into the corner).
-        const EDGE: i32 = 12;
-        const BAR_H: i32 = 48;
-        // Above the region when it fits, else below it, so the bar stays out of the
-        // recording. Only a region that leaves no room on either side gets it on top.
-        let local_y = rect.y - mon.y;
-        let above = local_y - BAR_H - 4;
-        let below = local_y + rect.h + 6;
-        let y = if above >= EDGE || below + BAR_H + EDGE > mon.h {
-            above
-        } else {
-            below
-        };
-        win.set_margin(Edge::Top, y.min(mon.h - BAR_H - EDGE).max(EDGE));
-        win.set_margin(Edge::Left, (rect.x - mon.x).max(EDGE));
-    } else {
-        // No layer-shell (GNOME): a small regular window; the compositor places it.
-        win.set_title(Some("WaylandShot recording"));
-        win.set_resizable(false);
-    }
 
     let bx = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     bx.add_css_class("osd");
@@ -554,8 +611,45 @@ fn toolbar_window(app: &adw::Application, rect: Rect) -> (gtk::Window, gtk::Labe
     bx.append(&stop);
     bx.append(&abort);
     win.set_child(Some(&bx));
+
+    if gtk4_layer_shell::is_supported() {
+        // Transparent window; the rounded bar inside carries the background.
+        win.add_css_class("ws-floating-toolbar");
+        // Measure the real bar (theme, font size and text scale vary) with some slack
+        // for borders and shadows. Measure with the widest time the label shows in
+        // practice, so the bar never grows into the region later.
+        time.set_text("000:00");
+        let (_, nat_w, _, _) = bx.measure(gtk::Orientation::Horizontal, -1);
+        let (_, nat_h, _, _) = bx.measure(gtk::Orientation::Vertical, nat_w);
+        time.set_text("00:00");
+        let size = (nat_w.max(200) + 4, nat_h.max(36) + 4);
+        let monitors = gdk_monitors();
+        let rects: Vec<Rect> = monitors.iter().map(|(_, r)| *r).collect();
+        let Some((i, x, y)) = toolbar_position(rect, &rects, size) else {
+            log::info!("No room for the recording bar outside {rect:?}; not showing it");
+            win.destroy();
+            return None;
+        };
+        let (monitor, mon) = &monitors[i];
+        win.init_layer_shell();
+        win.set_layer(Layer::Overlay);
+        win.set_namespace(Some("waylandshot-recording-toolbar"));
+        win.set_keyboard_mode(KeyboardMode::None);
+        // Margins are relative to the monitor edge: without this the compositor offsets
+        // them by panels' exclusive zones and the bar slides into the region.
+        win.set_exclusive_zone(-1);
+        win.set_anchor(Edge::Top, true);
+        win.set_anchor(Edge::Left, true);
+        win.set_monitor(Some(monitor));
+        win.set_margin(Edge::Top, y - mon.y);
+        win.set_margin(Edge::Left, x - mon.x);
+    } else {
+        // No layer-shell (GNOME): a small regular window; the compositor places it.
+        win.set_title(Some("WaylandShot recording"));
+        win.set_resizable(false);
+    }
     win.present();
-    (win, time)
+    Some((win, time))
 }
 
 #[cfg(test)]
@@ -628,5 +722,48 @@ mod tests {
         );
         assert_eq!(p, "gpu-screen-recorder");
         assert!(a.contains(&"3x4+1+2".to_string()));
+    }
+
+    const BAR: (i32, i32) = (260, 44);
+
+    #[test]
+    fn bar_goes_above_region_with_room() {
+        let mon = [Rect::new(0, 0, 1920, 1080)];
+        let (i, x, y) = toolbar_position(Rect::new(100, 300, 800, 400), &mon, BAR).unwrap();
+        assert_eq!((i, x), (0, 100));
+        assert_eq!(y, 300 - BAR_GAP - BAR.1);
+    }
+
+    #[test]
+    fn bar_goes_below_region_at_top() {
+        let mon = [Rect::new(0, 0, 1920, 1080)];
+        let (_, _, y) = toolbar_position(Rect::new(100, 20, 800, 400), &mon, BAR).unwrap();
+        assert_eq!(y, 420 + BAR_GAP);
+    }
+
+    #[test]
+    fn bar_goes_beside_full_height_region() {
+        // A tiled window filling the height (bar above, gaps around): no room above or below.
+        let mon = [Rect::new(0, 0, 1920, 1080)];
+        let rect = Rect::new(10, 36, 1200, 1034);
+        let (_, x, y) = toolbar_position(rect, &mon, BAR).unwrap();
+        assert_eq!(x, 1210 + BAR_GAP);
+        assert!(Rect::new(x, y, BAR.0, BAR.1).intersect(&rect).is_none());
+    }
+
+    #[test]
+    fn bar_never_overlaps_region() {
+        let mons = [Rect::new(0, 0, 1920, 1080)];
+        // Maximised window: nowhere to go on a single monitor.
+        assert!(toolbar_position(Rect::new(10, 36, 1900, 1034), &mons, BAR).is_none());
+        assert!(toolbar_position(mons[0], &mons, BAR).is_none());
+    }
+
+    #[test]
+    fn bar_moves_to_other_monitor() {
+        let mons = [Rect::new(0, 0, 1920, 1080), Rect::new(1920, 0, 2560, 1440)];
+        let (i, x, y) = toolbar_position(mons[0], &mons, BAR).unwrap();
+        assert_eq!(i, 1);
+        assert_eq!((x, y), (1920 + (2560 - BAR.0) / 2, BAR_EDGE));
     }
 }
