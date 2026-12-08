@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5](https://github.com/vanlueckn/WaylandShot/compare/v0.1.4...v0.1.5) - 2026-12-08
+
+### Bug fixes
+
+- *(recorder)* keep the recording controls out of the video ([#22](https://github.com/vanlueckn/WaylandShot/pull/22))
+- *(deps)* update serde_json to 1.0.157 for RUSTSEC-2026-0649, -0650 and -0659 ([#24](https://github.com/vanlueckn/WaylandShot/pull/24))
+
 ## [0.1.4](https://github.com/vanlueckn/WaylandShot/compare/v0.1.3...v0.1.4) - 2026-12-03
 
 ### Bug fixes
